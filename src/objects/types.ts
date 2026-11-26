@@ -6,5 +6,5 @@ export interface FirestoreOrderType {
 export interface FirestoreWhereType {
     key: string;
     oper: string;
-    value: string;
+    value: any;
 };
