@@ -1,9 +1,9 @@
-import { BoolComparable } from "./bool";
-import { ComparableData } from "./comparable";
-import { ListComparable } from "./list";
-import { NumericComparable } from "./numeric";
-import { ObjComparable } from "./obj";
-import { TextComparable } from "./text";
+import { BoolComparable } from "./bool.js";
+import type { ComparableData } from "./comparable.js";
+import { ListComparable } from "./list.js";
+import { NumericComparable } from "./numeric.js";
+import { ObjComparable } from "./obj.js";
+import { TextComparable } from "./text.js";
 
 // Exrtract to library
 export class ComparableFamily {

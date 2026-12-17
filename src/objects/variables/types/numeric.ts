@@ -1,5 +1,5 @@
-import { ConditionType } from 'src/types/DynamicVariables';
-import { SelectOptionString } from 'src/types/SelectOptionTypes';
+import type { ConditionType } from './DynamicVariables.js';
+import type { SelectOptionString } from './SelectOptionTypes.js';
 
 export class NumericComparable {
   static normalize(a: any): any {

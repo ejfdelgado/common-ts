@@ -1,6 +1,6 @@
-import { sortify } from 'ejfdelgado-common-ts';
-import { ConditionType } from 'src/types/DynamicVariables';
-import { SelectOptionString } from 'src/types/SelectOptionTypes';
+import { sortify } from '../../Sortify.js';
+import type { ConditionType } from './DynamicVariables.js';
+import type { SelectOptionString } from './SelectOptionTypes.js';
 
 export class ObjComparable {
   static normalize(a: any): any {

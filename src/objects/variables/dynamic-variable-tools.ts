@@ -1,6 +1,6 @@
 
-import type { ConditionDataType, DynamicVariableRef } from './types/DynamicVariables';
-import { ComparableFamily } from './types/family';
+import type { ConditionDataType, DynamicVariableRef } from './types/DynamicVariables.js';
+import { ComparableFamily } from './types/family.js';
 
 // Exrtract to library
 // Value at a dot separated path inside json, undefined if the path does not exist
