@@ -47,13 +47,29 @@ export interface ConditionDataType {
   b: DynamicVariableRef;
 }
 
-export type ExtendedConditionType = "AND" | "OR";
+export const GROUP_OPERATOR_TYPE: SelectOptionString[] = [
+  { label: "AND", value: "AND" },
+  { label: "OR", value: "OR" },
+];
 
-export interface ExtendedConditionDataType {
-  type: ExtendedConditionType;
-  condition: ConditionDataType;
+export type GroupOperatorType = "AND" | "OR";
+
+// A single "a <type> b" comparison inside a composite condition
+export interface LeafConditionDataType extends ConditionDataType {
+  kind: "LEAF";
 }
 
-export interface CompositeConditionDataType extends ExtendedConditionDataType {
+// The items of list joined by operator; items can be leaves or other groups.
+// An empty AND group is true and an empty OR group is false.
+export interface GroupConditionDataType {
+  kind: "GROUP";
+  operator: GroupOperatorType;
+  // When true the result of the whole group is negated
+  negated?: boolean;
   list: CompositeConditionDataType[];
 }
+
+// Tree of conditions, e.g. (a OR b) AND NOT (c AND d)
+export type CompositeConditionDataType =
+  | LeafConditionDataType
+  | GroupConditionDataType;

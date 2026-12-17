@@ -1,5 +1,9 @@
 
-import type { ConditionDataType, DynamicVariableRef } from './types/DynamicVariables.js';
+import type {
+    CompositeConditionDataType,
+    ConditionDataType,
+    DynamicVariableRef,
+} from './types/DynamicVariables.js';
 import { ComparableFamily } from './types/family.js';
 
 // Exrtract to library
@@ -45,6 +49,36 @@ export function evaluateCondition(condition: ConditionDataType | null | undefine
         result = false;
     }
     return condition.negated ? !result : result;
+}
+
+// Evaluates a tree of conditions against json.
+// A leaf is evaluated with evaluateCondition; a group joins the results of its list
+// with AND or OR, stopping at the first item that decides the result,
+// and is negated when group.negated is true.
+// An empty AND group is true and an empty OR group is false.
+// A missing node, an unknown kind or an unknown operator is false.
+export function evaluateCompositeCondition(node: CompositeConditionDataType | null | undefined, json: any): boolean {
+    if (!node) {
+        return false;
+    }
+    switch (node.kind) {
+        case 'LEAF':
+            return evaluateCondition(node, json);
+        case 'GROUP': {
+            const list = node.list ?? [];
+            let result: boolean;
+            if (node.operator === 'AND') {
+                result = list.every((child) => evaluateCompositeCondition(child, json));
+            } else if (node.operator === 'OR') {
+                result = list.some((child) => evaluateCompositeCondition(child, json));
+            } else {
+                return false;
+            }
+            return node.negated ? !result : result;
+        }
+        default:
+            return false;
+    }
 }
 
 // Readable value for previews: JSON.stringify, or "undefined" when not found
