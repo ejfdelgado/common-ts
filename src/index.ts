@@ -9,3 +9,5 @@ export * from "./objects/MyTuples.js";
 export * from "./objects/types.js";
 export * from "./objects/MyUtilities.js";
 export * from "./objects/MyThrottle.js";
+export * from "./objects/flow/FlowNode.js";
+export * from "./objects/flow/FlowArrow.js";

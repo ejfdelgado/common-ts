@@ -5,6 +5,33 @@ export class IdGen {
   static RANDOM_SPACE_MULT = Math.pow(10, IdGen.RANDOM_SPACE);
   static URL_GET_DATE = "srv/date";
 
+  /**
+   * Generates a RFC 4122 version 4 UUID. Works in browsers and Node.js
+   * without dependencies:
+   * 1. crypto.randomUUID() when available (Node >= 19, browsers in secure contexts).
+   * 2. crypto.getRandomValues() otherwise (e.g. browser pages served over plain http).
+   * 3. Math.random() as a last resort (not cryptographically secure).
+   */
+  static uuid(): string {
+    const c: Crypto | undefined = (globalThis as { crypto?: Crypto }).crypto;
+    if (c && typeof c.randomUUID === "function") {
+      return c.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (c && typeof c.getRandomValues === "function") {
+      c.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    // Version 4 and RFC 4122 variant bits
+    bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
   //Retorna un diferido con la fecha
   static diferenciaFechaServidor = 0;
   static diferidoInvocacion: null | Promise<void> = null;
