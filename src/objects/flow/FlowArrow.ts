@@ -1,13 +1,27 @@
 import { IdGen } from "../IdGen.js";
+import type { CompositeConditionDataType } from "../variables/types/DynamicVariables.js";
+
+export interface FlowArrowSpec {
+  // system assigned
+  id?: string;
+  // Conditions
+  conditions: CompositeConditionDataType;
+}
 
 export abstract class FlowArrow {
-    id: string;
+  id: string;
+  conditions: CompositeConditionDataType = {
+    kind: "GROUP",
+    negated: false,
+    list: [],
+  };
 
-    constructor(id?: string) {
-        this.id = id ?? IdGen.uuid();
+  constructor(spec: FlowArrowSpec) {
+    this.id = spec.id ?? IdGen.uuid();
+    if (spec.conditions) {
+      this.conditions = spec.conditions;
     }
+  }
 }
 
-export class FlowArrowBasic extends FlowArrow {
-
-}
+export class FlowArrowBasic extends FlowArrow {}
