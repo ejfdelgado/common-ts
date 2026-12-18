@@ -31,9 +31,11 @@ export abstract class FlowNode
   arrowsOrigin: string[] = [];
   arrowsDestination: string[] = [];
   isStart: boolean = false;
+  canvas: FlowCanvas;
 
   constructor(spec: FlowNodeSpec, canvas: FlowCanvas) {
     super();
+    this.canvas = canvas;
     this.id = spec.id ?? IdGen.uuid();
     this.name = spec.name ?? `Node ${this.id}`;
     this.type = spec.type ?? "";
@@ -70,6 +72,8 @@ export abstract class FlowNode
   }
 
   abstract build(spec: FlowNodeSpec, canvas: FlowCanvas): Promise<FlowNode>;
+
+  abstract execute(): Promise<void>;
 
   addArrowAsOrigin(id: string) {
     const index = this.arrowsOrigin.indexOf(id);
@@ -111,5 +115,9 @@ export abstract class FlowNode
 export class FlowNodeBasic extends FlowNode {
   async build(spec: FlowNodeSpec, canvas: FlowCanvas) {
     return new FlowNodeBasic(spec, canvas);
+  }
+
+  async execute(): Promise<void> {
+    console.log(`Node ${this.id} runnig!`);
   }
 }
