@@ -602,8 +602,9 @@ describe("FlowCanvasExecution flow002 events", () => {
 
     await canvas.execute();
     expect(listener).not.toHaveBeenCalled();
+    // "name" is a required input of emit
     expect(canvas.errors.map((error) => error.errorMessage)).toEqual([
-      "emit needs a non-empty name, got null",
+      "emit needs a value for its input name",
     ]);
     // The retry continues at emit: increment and assign already ran
     expect(canvas.currentNodeIds).toEqual([

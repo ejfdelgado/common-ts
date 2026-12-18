@@ -14,6 +14,8 @@ export class FunIncrement extends FunctionExecutor {
       inputs: [
         {
           name: "in",
+          description: "Number to increment",
+          valueType: "number",
           source: {
             type: "CONS",
             constant: null,
@@ -24,6 +26,8 @@ export class FunIncrement extends FunctionExecutor {
       outputs: [
         {
           name: "out",
+          description: "The input plus 1, or 0 without input",
+          valueType: "number",
           source: {
             type: "CONS",
             constant: null,

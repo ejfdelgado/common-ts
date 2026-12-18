@@ -15,6 +15,8 @@ export class FunAssign extends FunctionExecutor {
       inputs: [
         {
           name: "in",
+          description: "Value to copy",
+          valueType: "any",
           source: {
             type: "CONS",
             constant: null,
@@ -25,6 +27,8 @@ export class FunAssign extends FunctionExecutor {
       outputs: [
         {
           name: "out",
+          description: "Copy of the input",
+          valueType: "any",
           source: {
             type: "CONS",
             constant: null,

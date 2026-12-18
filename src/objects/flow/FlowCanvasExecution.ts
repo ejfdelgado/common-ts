@@ -1,13 +1,15 @@
 import { evaluateCompositeCondition } from "../variables/dynamic-variable-tools.js";
 import type { FunctionExecutor } from "../variables/functions/FunctionType.js";
-import { FunAssign } from "../variables/functions/miscelaneous/FunAssign.js";
-import { FunEmit } from "../variables/functions/miscelaneous/FunEmit.js";
-import { FunGetDate } from "../variables/functions/miscelaneous/FunGetDate.js";
-import { FunIncrement } from "../variables/functions/miscelaneous/FunIncrement.js";
 import { SimpleObj } from "../SimpleObj.js";
 import type { FlowArrowKind } from "./FlowArrow.js";
 import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
+import {
+  coreDomain,
+  type FlowCatalogFunction,
+  type FlowDomainSource,
+} from "./FlowDomain.js";
 import { FlowEventBus, type FlowEventListener } from "./FlowEventBus.js";
+import { validateFlow, type FlowValidationProblem } from "./FlowValidation.js";
 import type { FlowNode } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
 
@@ -134,19 +136,87 @@ export class FlowCanvasExecution
   // events of the flow (its "emit" functions) and the events of the engine
   private flowEvents = new FlowEventBus<{ [name: string]: any }>();
   private engineEvents = new FlowEventBus<FlowEngineEvents>("engine");
+  // Names of the registered domains, and the domain of each function that
+  // came with one
+  private domainNames = new Set<string>();
+  private functionDomains = new Map<string, string>();
 
   constructor(id?: string) {
     super(id);
     // Built in functions
-    this.registerFunctionExecutor(new FunAssign());
-    this.registerFunctionExecutor(new FunGetDate());
-    this.registerFunctionExecutor(new FunIncrement());
-    this.registerFunctionExecutor(new FunEmit(this));
+    this.registerDomain(coreDomain);
   }
 
+  // Registers a function on its own, replacing any function with its name
+  // (e.g. to change a built-in one). It then belongs to no domain.
   registerFunctionExecutor(fun: FunctionExecutor) {
     const spec = fun.getFunctionSpec();
     this.functionExecutors[spec.name] = fun;
+    this.functionDomains.delete(spec.name);
+  }
+
+  // Registers the node types and functions of a domain, given as is or as a
+  // function that builds it for this canvas. Throws, registering nothing, if
+  // the domain has no name, or its name, one of its node types or one of its
+  // function names is already registered or repeated: to replace something on
+  // purpose use registerNodeType or registerFunctionExecutor.
+  registerDomain(source: FlowDomainSource): void {
+    const domain = typeof source == "function" ? source(this) : source;
+    if (!domain || typeof domain.name != "string" || !domain.name) {
+      throw new Error("A domain needs a name");
+    }
+    if (this.domainNames.has(domain.name)) {
+      throw new Error(`Domain ${domain.name} is already registered`);
+    }
+    const nodeTypes = domain.nodeTypes ?? [];
+    const functions = (domain.functions ?? []).map((fun) => ({
+      fun,
+      name: fun.getFunctionSpec().name,
+    }));
+
+    const types = new Set<string>();
+    for (const builder of nodeTypes) {
+      const taken = Object.prototype.hasOwnProperty.call(this.builders, builder.type);
+      if (taken || types.has(builder.type)) {
+        throw new Error(
+          `Node type "${builder.type}" of domain ${domain.name} is already registered`,
+        );
+      }
+      types.add(builder.type);
+    }
+    const names = new Set<string>();
+    for (const { name } of functions) {
+      if (this.getFunctionExecutor(name) || names.has(name)) {
+        throw new Error(`Function ${name} of domain ${domain.name} is already registered`);
+      }
+      names.add(name);
+    }
+
+    for (const builder of nodeTypes) {
+      this.registerNodeType(builder);
+    }
+    for (const { fun, name } of functions) {
+      this.functionExecutors[name] = fun;
+      this.functionDomains.set(name, domain.name);
+    }
+    this.domainNames.add(domain.name);
+  }
+
+  // The registered functions as an editor offers them: a copy of each spec,
+  // with its inputs and outputs contract, and its domain. In the order they
+  // were registered.
+  getFunctionCatalog(): FlowCatalogFunction[] {
+    return Object.keys(this.functionExecutors).map((name) => ({
+      ...structuredClone(this.functionExecutors[name]!.getFunctionSpec()),
+      domain: this.functionDomains.get(name) ?? null,
+    }));
+  }
+
+  // The problems of the flow, found without running it (see
+  // FlowValidationProblem). An empty list means none was found. Running
+  // doesn't require it: call it e.g. from an editor or before a run.
+  validate(): FlowValidationProblem[] {
+    return validateFlow(this);
   }
 
   // Copies the run state, so the snapshot doesn't change as execute() runs.

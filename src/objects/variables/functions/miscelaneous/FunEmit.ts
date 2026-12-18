@@ -26,6 +26,9 @@ export class FunEmit extends FunctionExecutor {
       inputs: [
         {
           name: "name",
+          description: "Name of the event",
+          valueType: "string",
+          required: true,
           source: {
             type: "CONS",
             constant: null,
@@ -34,6 +37,8 @@ export class FunEmit extends FunctionExecutor {
         },
         {
           name: "data",
+          description: "Data sent to the listeners, plain data",
+          valueType: "any",
           source: {
             type: "CONS",
             constant: null,

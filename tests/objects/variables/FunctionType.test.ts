@@ -2,8 +2,11 @@ import { describe, it, expect } from "vitest";
 
 import {
     FunctionExecutor,
+    matchesValueType,
+    valueTypeOf,
     type FunConnectorType,
     type FunctionType,
+    type FunValueType,
 } from "../../../src/objects/variables/functions/FunctionType.js";
 import { FunAssign } from "../../../src/objects/variables/functions/miscelaneous/FunAssign.js";
 import type { DynamicVariableRef } from "../../../src/objects/variables/types/DynamicVariables.js";
@@ -102,5 +105,108 @@ describe("FunctionExecutor.execute", () => {
         const model: any = { b: 2 };
         await new FunEmpty().execute(assignSpec(c(1), v("b")), model);
         expect(model.b).toBeUndefined();
+    });
+});
+
+// Records the inputs it receives. Its spec declares a contract for each input.
+class FunPlan extends FunctionExecutor {
+    received: any[] = [];
+
+    async internalExecute(data: any): Promise<any> {
+        this.received.push(data);
+        return {};
+    }
+
+    getFunctionSpec(): FunctionType {
+        return {
+            name: "plan",
+            inputs: [
+                { name: "count", valueType: "number", required: true, source: c(null) },
+                { name: "label", valueType: "string", defaultValue: "none", source: c(null) },
+                { name: "tags", valueType: "list", defaultValue: ["new"], source: c(null) },
+                { name: "extra", source: c(null) },
+            ],
+            outputs: [],
+        };
+    }
+}
+
+function planSpec(...inputs: FunConnectorType[]): FunctionType {
+    return { name: "plan", inputs, outputs: [] };
+}
+
+describe("FunctionExecutor input contract", () => {
+    it("gives an input without value a copy of its default value", async () => {
+        const fun = new FunPlan();
+        // label is left out and tags is a constant null
+        await fun.execute(planSpec(con("count", c(1)), con("tags", c(null))), {});
+        expect(fun.received).toEqual([{ count: 1, label: "none", tags: ["new"] }]);
+
+        // A copy: changing it doesn't change the next default
+        fun.received[0].tags.push("changed");
+        await fun.execute(planSpec(con("count", c(2))), {});
+        expect(fun.received[1]).toEqual({ count: 2, label: "none", tags: ["new"] });
+    });
+
+    it.each([
+        ["left out", planSpec()],
+        ["a constant null", planSpec(con("count", c(null)))],
+        ["a variable with no value", planSpec(con("count", v("missing")))],
+    ])("fails when a required input is %s, without running", async (_label, spec) => {
+        const fun = new FunPlan();
+        await expect(fun.execute(spec, {})).rejects.toThrow("plan needs a value for its input count");
+        expect(fun.received).toEqual([]);
+    });
+
+    it.each([
+        [planSpec(con("count", c("5"))), "Input count of plan must be number, got string"],
+        [planSpec(con("count", v("list"))), "Input count of plan must be number, got list"],
+        [planSpec(con("count", c(1)), con("label", c(3))), "Input label of plan must be string, got number"],
+        [planSpec(con("count", c(1)), con("tags", c({}))), "Input tags of plan must be list, got object"],
+    ])("fails when an input doesn't match its valueType (%#)", async (spec, message) => {
+        const fun = new FunPlan();
+        await expect(fun.execute(spec, { list: [1] })).rejects.toThrow(message);
+        expect(fun.received).toEqual([]);
+    });
+
+    it("accepts matching values, and any value for an input without valueType", async () => {
+        const fun = new FunPlan();
+        const model = { n: 2, things: ["a"], extra: { deep: [1] } };
+        await fun.execute(
+            planSpec(con("count", v("n")), con("label", c("x")), con("tags", v("things")), con("extra", v("extra"))),
+            model,
+        );
+        expect(fun.received).toEqual([{ count: 2, label: "x", tags: ["a"], extra: { deep: [1] } }]);
+    });
+});
+
+describe("value types", () => {
+    it.each<[FunValueType, any, boolean]>([
+        ["any", null, true],
+        ["any", () => 1, true],
+        ["number", 1.5, true],
+        ["number", "1", false],
+        ["string", "", true],
+        ["boolean", false, true],
+        ["boolean", 0, false],
+        ["list", [], true],
+        ["list", {}, false],
+        ["object", {}, true],
+        ["object", [], false],
+        ["object", null, false],
+    ])("%s matches %o: %s", (type, value, expected) => {
+        expect(matchesValueType(type, value)).toBe(expected);
+    });
+
+    it("names the type of a value", () => {
+        expect([[], {}, null, 1, "a", true, undefined].map(valueTypeOf)).toEqual([
+            "list",
+            "object",
+            "null",
+            "number",
+            "string",
+            "boolean",
+            "undefined",
+        ]);
     });
 });

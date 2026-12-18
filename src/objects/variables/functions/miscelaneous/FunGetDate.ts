@@ -16,6 +16,8 @@ export class FunGetDate extends FunctionExecutor {
       outputs: [
         {
           name: "out",
+          description: "Current time in epoch millis",
+          valueType: "number",
           source: {
             type: "CONS",
             constant: null,
