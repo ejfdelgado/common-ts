@@ -1,6 +1,7 @@
 import { IdGen } from "../IdGen.js";
 import type { CompositeConditionDataType } from "../variables/types/DynamicVariables.js";
 import type { FlowAnchorSide } from "./FlowBox.js";
+import type { FlowSerializable } from "./FlowSerializable.js";
 
 export interface FlowArrowSpec {
   // provided or system assigned
@@ -15,7 +16,7 @@ export interface FlowArrowSpec {
   destinationAnchor: FlowAnchorSide;
 }
 
-export abstract class FlowArrow {
+export abstract class FlowArrow implements FlowSerializable, FlowArrowSpec {
   id: string;
   originNodeId: string;
   originAnchor: FlowAnchorSide;
@@ -36,6 +37,17 @@ export abstract class FlowArrow {
     if (spec.conditions) {
       this.conditions = spec.conditions;
     }
+  }
+
+  getJson(): FlowArrowSpec {
+    return {
+      id: this.id,
+      conditions: this.conditions,
+      originNodeId: this.originNodeId,
+      originAnchor: this.originAnchor,
+      destinationNodeId: this.destinationNodeId,
+      destinationAnchor: this.destinationAnchor,
+    };
   }
 }
 

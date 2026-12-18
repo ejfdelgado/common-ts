@@ -6,8 +6,9 @@ import {
 } from "./FlowArrow.js";
 import { FLOW_ANCHOR_SIDES } from "./FlowBox.js";
 import { FlowNodeBasic, type FlowNode, type FlowNodeSpec } from "./FlowNode.js";
+import type { FlowSerializable } from "./FlowSerializable.js";
 
-export abstract class FlowCanvas {
+export abstract class FlowCanvas implements FlowSerializable {
   id: string;
   nodes: FlowNode[] = [];
   arrows: FlowArrow[] = [];
@@ -15,7 +16,7 @@ export abstract class FlowCanvas {
 
   constructor(id?: string) {
     this.id = id ?? IdGen.uuid();
-    this.registerNodeType(new FlowNodeBasic({type: ""}, this));
+    this.registerNodeType(new FlowNodeBasic({ type: "" }, this));
   }
 
   async addNode(spec: FlowNodeSpec) {
@@ -113,6 +114,14 @@ export abstract class FlowCanvas {
 
   getArrow(id: string): FlowArrow | undefined {
     return this.arrows.find((arrow) => arrow.id == id);
+  }
+
+  getJson(): any {
+    return {
+      id: this.id,
+      nodes: this.nodes.map((el) => el.getJson()),
+      arrows: this.arrows.map((el) => el.getJson()),
+    };
   }
 }
 
