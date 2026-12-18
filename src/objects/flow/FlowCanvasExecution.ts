@@ -1,4 +1,8 @@
 import { evaluateCompositeCondition } from "../variables/dynamic-variable-tools.js";
+import type { FunctionExecutor } from "../variables/functions/FunctionType.js";
+import { FunAssign } from "../variables/functions/miscelaneous/FunAssign.js";
+import { FunGetDate } from "../variables/functions/miscelaneous/FunGetDate.js";
+import { FunIncrement } from "../variables/functions/miscelaneous/FunIncrement.js";
 import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
 import type { FlowNode } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
@@ -46,9 +50,19 @@ export class FlowCanvasExecution
   errors: FlowExecutionError[] = [];
   // Guards against overlapping execute() calls (e.g. from a timer)
   private running = false;
+  functionExecutors: { [key: string]: FunctionExecutor } = {};
 
   constructor(id?: string) {
     super(id);
+    // Built in functions
+    this.registerFunctionExecutor(new FunAssign());
+    this.registerFunctionExecutor(new FunGetDate());
+    this.registerFunctionExecutor(new FunIncrement());
+  }
+
+  registerFunctionExecutor(fun: FunctionExecutor) {
+    const spec = fun.getFunctionSpec();
+    this.functionExecutors[spec.name] = fun;
   }
 
   // Copies the run state, so the snapshot doesn't change as execute() runs.
@@ -223,7 +237,7 @@ export class FlowCanvasExecution
   // Never rejects, so Promise.all always waits for every node
   private async runNode(node: FlowNode, status: FlowNodeStatus) {
     try {
-      await node.execute();
+      await this.executeNode(node);
       status.executed = true;
     } catch (error) {
       status.retryCounter++;
@@ -232,6 +246,22 @@ export class FlowCanvasExecution
         nodeId: node.id,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
+    }
+  }
+
+  private async executeNode(node: FlowNode): Promise<void> {
+    const model = this.model;
+    for (let i = 0; i < node.executions.length; i++) {
+      const element = node.executions[i];
+      if (element) {
+        const name = element.name;
+        const executor = this.functionExecutors[name];
+        if (executor) {
+          executor.execute(element, model);
+        } else {
+          console.error(`No executor with name ${name}`);
+        }
+      }
     }
   }
 }

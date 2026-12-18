@@ -1,4 +1,5 @@
 import { IdGen } from "../IdGen.js";
+import type { FunctionType } from "../variables/functions/FunctionType.js";
 import { FlowBox } from "./FlowBox.js";
 import type { FlowCanvas } from "./FlowCanvas.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
@@ -32,6 +33,8 @@ export abstract class FlowNode
   arrowsDestination: string[] = [];
   isStart: boolean = false;
   canvas: FlowCanvas;
+  // The function the task is in charge of
+  executions: FunctionType[] = [];
 
   constructor(spec: FlowNodeSpec, canvas: FlowCanvas) {
     super();
@@ -73,8 +76,6 @@ export abstract class FlowNode
 
   abstract build(spec: FlowNodeSpec, canvas: FlowCanvas): Promise<FlowNode>;
 
-  abstract execute(): Promise<void>;
-
   addArrowAsOrigin(id: string) {
     const index = this.arrowsOrigin.indexOf(id);
     if (index < 0) {
@@ -115,9 +116,5 @@ export abstract class FlowNode
 export class FlowNodeBasic extends FlowNode {
   async build(spec: FlowNodeSpec, canvas: FlowCanvas) {
     return new FlowNodeBasic(spec, canvas);
-  }
-
-  async execute(): Promise<void> {
-    console.log(`Node ${this.id} running!`);
   }
 }
