@@ -1,4 +1,6 @@
-import type { DynamicVariableRef } from "../types/DynamicVariables";
+import type { DynamicVariableRef } from "../types/DynamicVariables.js";
+import { resolveDynamicVariable } from "../dynamic-variable-tools.js";
+import { SimpleObj } from "../../SimpleObj.js";
 
 export interface FunConnectorType {
   name: string;
@@ -22,9 +24,13 @@ export abstract class FunctionExecutor {
     const response = await this.internalExecute(inputModel);
     spec.outputs.forEach((detail) => {
       const { name, source } = detail;
-      const value = response[name];
-      // TODO
-      // Assign the "value" to the "source" in the model ignoring if it is a type = CONS
+      // Only a VAR with a path can receive a value, a CONS output is ignored
+      if (source?.type !== "VAR" || !source.variable) {
+        return;
+      }
+      const value = response?.[name];
+      // Missing parents of the path are created
+      SimpleObj.recreate(model, source.variable, value);
     });
   }
 
@@ -36,9 +42,12 @@ export abstract class FunctionExecutor {
     connectors: FunConnectorType[],
     model: any,
   ): { [key: string]: any } {
-    // TODO
-    // Read the specified connectors using the model and return a copy of each value
-    return {};
+    // Each value is a copy, so the function cannot change the model or the spec
+    const result: { [key: string]: any } = {};
+    connectors.forEach(({ name, source }) => {
+      result[name] = structuredClone(resolveDynamicVariable(source, model));
+    });
+    return result;
   }
 }
 
