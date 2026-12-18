@@ -1,6 +1,7 @@
 import { evaluateCompositeCondition } from "../variables/dynamic-variable-tools.js";
 import type { FunctionExecutor } from "../variables/functions/FunctionType.js";
 import { FunAssign } from "../variables/functions/miscelaneous/FunAssign.js";
+import { FunEmmit } from "../variables/functions/miscelaneous/FunEmmit.js";
 import { FunGetDate } from "../variables/functions/miscelaneous/FunGetDate.js";
 import { FunIncrement } from "../variables/functions/miscelaneous/FunIncrement.js";
 import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
@@ -37,6 +38,10 @@ export interface FlowCanvasExecutionSpec extends FlowCanvasSpec {
   errors: FlowExecutionError[];
 }
 
+export interface FlowEmmiter {
+  emmit(name: string, data: any): void;
+}
+
 // What loadJson accepts: the run state is optional, so a plain FlowCanvasSpec
 // (a flow that never ran) loads too
 export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
@@ -44,7 +49,7 @@ export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
 
 export class FlowCanvasExecution
   extends FlowCanvas
-  implements FlowSerializable, FlowCanvasExecutionSpec
+  implements FlowSerializable, FlowCanvasExecutionSpec, FlowEmmiter
 {
   // Failed attempts allowed before a node is considered dead
   static MAX_TRIES = 3;
@@ -64,6 +69,7 @@ export class FlowCanvasExecution
     this.registerFunctionExecutor(new FunAssign());
     this.registerFunctionExecutor(new FunGetDate());
     this.registerFunctionExecutor(new FunIncrement());
+    this.registerFunctionExecutor(new FunEmmit(this));
   }
 
   registerFunctionExecutor(fun: FunctionExecutor) {
@@ -301,5 +307,12 @@ export class FlowCanvasExecution
     return Object.prototype.hasOwnProperty.call(this.functionExecutors, name)
       ? this.functionExecutors[name]
       : undefined;
+  }
+
+  emmit(name: string, data: any): void {
+    // TODO
+    // Notify to subscribed subjects
+    // Develop how the subjets subscribe
+    // Allowing them to also unsubscribe.
   }
 }
