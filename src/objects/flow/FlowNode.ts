@@ -17,8 +17,8 @@ export interface FlowNodeSpec {
   width?: number;
   height?: number;
   isStart?: boolean;
-  arrowsOrigin?: string[];
-  arrowsDestination?: string[];
+  // Connected arrows are not part of the spec: FlowCanvas.addArrow
+  // registers them on both nodes, so they are rebuilt from the arrows list.
 }
 
 export abstract class FlowNode
@@ -53,12 +53,6 @@ export abstract class FlowNode
     if (!!spec.isStart) {
       this.isStart = true;
     }
-    if (spec.arrowsOrigin) {
-      this.arrowsOrigin = spec.arrowsOrigin;
-    }
-    if (spec.arrowsDestination) {
-      this.arrowsDestination = spec.arrowsDestination;
-    }
     this.recomputeAll();
   }
 
@@ -67,8 +61,10 @@ export abstract class FlowNode
       id: this.id,
       name: this.name,
       type: this.type,
-      arrowsOrigin: this.arrowsOrigin,
-      arrowsDestination: this.arrowsDestination,
+      x: this.x,
+      y: this.y,
+      width: this.width,
+      height: this.height,
       isStart: this.isStart,
     };
   }

@@ -34,15 +34,17 @@ export abstract class FlowArrow implements FlowSerializable, FlowArrowSpec {
     this.originAnchor = spec.originAnchor;
     this.destinationNodeId = spec.destinationNodeId;
     this.destinationAnchor = spec.destinationAnchor;
+    // Copies on the way in and out, so the arrow never shares its
+    // conditions with a spec or a saved snapshot
     if (spec.conditions) {
-      this.conditions = spec.conditions;
+      this.conditions = structuredClone(spec.conditions);
     }
   }
 
   getJson(): FlowArrowSpec {
     return {
       id: this.id,
-      conditions: this.conditions,
+      conditions: structuredClone(this.conditions),
       originNodeId: this.originNodeId,
       originAnchor: this.originAnchor,
       destinationNodeId: this.destinationNodeId,

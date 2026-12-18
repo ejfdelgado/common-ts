@@ -14,7 +14,7 @@ export interface FlowCanvasSpec {
   arrows: FlowArrowSpec[];
 }
 
-export abstract class FlowCanvas implements FlowSerializable, FlowCanvasSpec {
+export abstract class FlowCanvas implements FlowSerializable {
   id: string;
   nodes: FlowNode[] = [];
   arrows: FlowArrow[] = [];
@@ -128,6 +128,31 @@ export abstract class FlowCanvas implements FlowSerializable, FlowCanvasSpec {
       nodes: this.nodes.map((el) => el.getJson()),
       arrows: this.arrows.map((el) => el.getJson()),
     };
+  }
+
+  // Replaces the canvas content with the given spec. Node types must already
+  // be registered with registerNodeType. Nodes are added before arrows, and
+  // both go through addNode/addArrow, so loaded data gets the same checks as
+  // edits. If anything fails, the previous content is restored and the error
+  // is rethrown.
+  async loadJson(spec: FlowCanvasSpec): Promise<void> {
+    const previous = { id: this.id, nodes: this.nodes, arrows: this.arrows };
+    this.id = spec.id ?? this.id;
+    this.nodes = [];
+    this.arrows = [];
+    try {
+      for (const node of spec.nodes ?? []) {
+        await this.addNode(node);
+      }
+      for (const arrow of spec.arrows ?? []) {
+        await this.addArrow(arrow);
+      }
+    } catch (error) {
+      this.id = previous.id;
+      this.nodes = previous.nodes;
+      this.arrows = previous.arrows;
+      throw error;
+    }
   }
 }
 
