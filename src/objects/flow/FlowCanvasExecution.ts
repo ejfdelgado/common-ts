@@ -1,7 +1,7 @@
 import { evaluateCompositeCondition } from "../variables/dynamic-variable-tools.js";
 import type { FunctionExecutor } from "../variables/functions/FunctionType.js";
 import { FunAssign } from "../variables/functions/miscelaneous/FunAssign.js";
-import { FunEmmit } from "../variables/functions/miscelaneous/FunEmmit.js";
+import { FunEmit } from "../variables/functions/miscelaneous/FunEmit.js";
 import { FunGetDate } from "../variables/functions/miscelaneous/FunGetDate.js";
 import { FunIncrement } from "../variables/functions/miscelaneous/FunIncrement.js";
 import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
@@ -38,9 +38,13 @@ export interface FlowCanvasExecutionSpec extends FlowCanvasSpec {
   errors: FlowExecutionError[];
 }
 
-export interface FlowEmmiter {
-  emmit(name: string, data: any): void;
+export interface FlowEmitter {
+  emit(name: string, data: any): void;
 }
+
+// Receives the data of an event and its name. It may be async: it is not
+// awaited, and a rejection is only logged.
+export type FlowEventListener = (data: any, name: string) => void | Promise<void>;
 
 // What loadJson accepts: the run state is optional, so a plain FlowCanvasSpec
 // (a flow that never ran) loads too
@@ -49,7 +53,7 @@ export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
 
 export class FlowCanvasExecution
   extends FlowCanvas
-  implements FlowSerializable, FlowCanvasExecutionSpec, FlowEmmiter
+  implements FlowSerializable, FlowCanvasExecutionSpec, FlowEmitter
 {
   // Failed attempts allowed before a node is considered dead
   static MAX_TRIES = 3;
@@ -62,6 +66,8 @@ export class FlowCanvasExecution
   // Guards against overlapping execute() calls (e.g. from a timer)
   private running = false;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
+  // Listeners by event name. Not part of the saved state.
+  private listeners = new Map<string, Set<FlowEventListener>>();
 
   constructor(id?: string) {
     super(id);
@@ -69,7 +75,7 @@ export class FlowCanvasExecution
     this.registerFunctionExecutor(new FunAssign());
     this.registerFunctionExecutor(new FunGetDate());
     this.registerFunctionExecutor(new FunIncrement());
-    this.registerFunctionExecutor(new FunEmmit(this));
+    this.registerFunctionExecutor(new FunEmit(this));
   }
 
   registerFunctionExecutor(fun: FunctionExecutor) {
@@ -309,10 +315,58 @@ export class FlowCanvasExecution
       : undefined;
   }
 
-  emmit(name: string, data: any): void {
-    // TODO
-    // Notify to subscribed subjects
-    // Develop how the subjets subscribe
-    // Allowing them to also unsubscribe.
+  // Calls listener each time the event name is emitted, e.g. by the "emit"
+  // function of a node. Returns a function that unsubscribes it. Subscribing
+  // the same listener twice to the same name has no effect.
+  subscribe(name: string, listener: FlowEventListener): () => void {
+    let set = this.listeners.get(name);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(name, set);
+    }
+    set.add(listener);
+    return () => {
+      this.unsubscribe(name, listener);
+    };
+  }
+
+  // Returns false if the listener was not subscribed to name
+  unsubscribe(name: string, listener: FlowEventListener): boolean {
+    const set = this.listeners.get(name);
+    if (!set || !set.delete(listener)) {
+      return false;
+    }
+    if (set.size == 0) {
+      this.listeners.delete(name);
+    }
+    return true;
+  }
+
+  // Calls the listeners of name in the order they subscribed, each with its
+  // own copy of data, which must be plain data. A listener that throws or
+  // rejects is logged and doesn't stop the others or fail the node: a failed
+  // node would emit again on its retry, and the listeners before it would
+  // get the event twice.
+  emit(name: string, data: any): void {
+    const set = this.listeners.get(name);
+    if (!set) {
+      return;
+    }
+    // A copy, so listeners that subscribe or unsubscribe while being notified
+    // don't change who gets this event
+    for (const listener of [...set]) {
+      try {
+        const result = listener(structuredClone(data), name);
+        if (result instanceof Promise) {
+          result.catch((error) => this.logListenerError(name, error));
+        }
+      } catch (error) {
+        this.logListenerError(name, error);
+      }
+    }
+  }
+
+  private logListenerError(name: string, error: unknown) {
+    console.error(`Listener of event ${name} failed`, error);
   }
 }

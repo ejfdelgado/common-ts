@@ -26,5 +26,6 @@ export * from "./objects/variables/types/list.js";
 export * from "./objects/variables/types/obj.js";
 export * from "./objects/variables/functions/FunctionType.js";
 export * from "./objects/variables/functions/miscelaneous/FunAssign.js";
+export * from "./objects/variables/functions/miscelaneous/FunEmit.js";
 export * from "./objects/variables/functions/miscelaneous/FunGetDate.js";
 export * from "./objects/variables/functions/miscelaneous/FunIncrement.js";

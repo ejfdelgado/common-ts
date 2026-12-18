@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 
 import {
   FlowCanvasExecution,
@@ -80,6 +80,25 @@ function withNotify(spec: any) {
     inputs: [{ name: "value", source: { type: "VAR", variable: "counter", constant: null } }],
     outputs: [],
   };
+}
+
+// "loop" also emits the event "tick" with the counter, after copying it
+function withTick(spec: any, name: any = "tick") {
+  nodeSpec(spec, "loop").executions.push({
+    name: "emit",
+    inputs: [
+      { name: "name", source: { type: "CONS", variable: "", constant: name } },
+      { name: "data", source: { type: "VAR", variable: "counter", constant: null } },
+    ],
+    outputs: [],
+  });
+}
+
+// Runs the steps flow002 needs to reach "done" and run it
+async function runFlow002(canvas: FlowCanvasExecution) {
+  for (let i = 0; i < 4; i++) {
+    await canvas.execute();
+  }
 }
 
 // Always fails
@@ -370,5 +389,158 @@ describe("FlowCanvasExecution flow002 retries", () => {
         ];
       }),
     ).rejects.toThrow("Invalid status for node loop");
+  });
+});
+
+// The "emit" function of a node notifies the listeners subscribed to the
+// canvas
+describe("FlowCanvasExecution flow002 events", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("notifies a listener each time the loop emits", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const ticks: any[] = [];
+    canvas.subscribe("tick", (data, name) => ticks.push([name, data]));
+
+    await runFlow002(canvas);
+    expect(ticks).toEqual([
+      ["tick", 1],
+      ["tick", 2],
+      ["tick", 3],
+    ]);
+    expect(canvas.model).toEqual({ counter: 3, lastCounter: 3, finished: true });
+    expect(canvas.errors).toEqual([]);
+  });
+
+  it("only notifies the listeners of the emitted name", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const other = vi.fn();
+    canvas.subscribe("other", other);
+    await runFlow002(canvas);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it("stops notifying a listener once it unsubscribes", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const ticks: any[] = [];
+    const listener = (data: any) => {
+      ticks.push(data);
+    };
+    const unsubscribe = canvas.subscribe("tick", listener);
+
+    await canvas.execute();
+    unsubscribe();
+    await runFlow002(canvas);
+    expect(ticks).toEqual([1]);
+
+    // Already unsubscribed
+    expect(canvas.unsubscribe("tick", listener)).toBe(false);
+  });
+
+  it("unsubscribes by name and listener", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const listener = vi.fn();
+    canvas.subscribe("tick", listener);
+    expect(canvas.unsubscribe("other", listener)).toBe(false);
+    expect(canvas.unsubscribe("tick", listener)).toBe(true);
+    await runFlow002(canvas);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("notifies a listener subscribed twice to a name only once", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const listener = vi.fn();
+    canvas.subscribe("tick", listener);
+    canvas.subscribe("tick", listener);
+    await canvas.execute();
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives each listener its own copy of the data", () => {
+    const canvas = new FlowCanvasExecution();
+    const received: any[] = [];
+    canvas.subscribe("saved", (data) => {
+      data.list.push(2);
+    });
+    canvas.subscribe("saved", (data) => {
+      received.push(data);
+    });
+
+    const original = { list: [1] };
+    canvas.emit("saved", original);
+    // The first listener changed neither the emitted data nor the copy of
+    // the next listener
+    expect(original).toEqual({ list: [1] });
+    expect(received).toEqual([{ list: [1] }]);
+  });
+
+  it("keeps notifying the others when a listener throws, without failing the node", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ticks: any[] = [];
+    canvas.subscribe("tick", () => {
+      throw new Error("listener bug");
+    });
+    canvas.subscribe("tick", (data) => {
+      ticks.push(data);
+    });
+
+    await runFlow002(canvas);
+    // Each tick delivered once: the node didn't fail, so it didn't retry
+    expect(ticks).toEqual([1, 2, 3]);
+    expect(canvas.errors).toEqual([]);
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("done", true, 0)]);
+    expect(log).toHaveBeenCalledTimes(3);
+    expect(log.mock.calls[0]![0]).toBe("Listener of event tick failed");
+  });
+
+  it("logs the rejection of an async listener", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    canvas.subscribe("tick", async () => {
+      throw new Error("async listener bug");
+    });
+
+    await canvas.execute();
+    // The rejection is handled after the step
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(canvas.errors).toEqual([]);
+  });
+
+  it("notifies every listener even when one unsubscribes another while notified", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const calls: string[] = [];
+    const second = () => {
+      calls.push("second");
+    };
+    canvas.subscribe("tick", () => {
+      calls.push("first");
+      canvas.unsubscribe("tick", second);
+    });
+    canvas.subscribe("tick", second);
+
+    await canvas.execute();
+    expect(calls).toEqual(["first", "second"]);
+    // From the next event on, "second" is no longer subscribed
+    await canvas.execute();
+    expect(calls).toEqual(["first", "second", "first"]);
+  });
+
+  it("fails the node when the event name is missing", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec, null));
+    const listener = vi.fn();
+    canvas.subscribe("tick", listener);
+
+    await canvas.execute();
+    expect(listener).not.toHaveBeenCalled();
+    expect(canvas.errors.map((error) => error.errorMessage)).toEqual([
+      "emit needs a non-empty name, got null",
+    ]);
+    // The retry continues at emit: increment and assign already ran
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 2)]);
+    expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
   });
 });
