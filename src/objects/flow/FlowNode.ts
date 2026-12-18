@@ -18,6 +18,8 @@ export interface FlowNodeSpec {
   width?: number;
   height?: number;
   isStart?: boolean;
+  // Functions the node runs, in order, each time it is executed
+  executions?: FunctionType[];
   // Connected arrows are not part of the spec: FlowCanvas.addArrow
   // registers them on both nodes, so they are rebuilt from the arrows list.
 }
@@ -58,6 +60,10 @@ export abstract class FlowNode
     if (!!spec.isStart) {
       this.isStart = true;
     }
+    // Copied, so the node never shares its functions with a spec
+    if (Array.isArray(spec.executions)) {
+      this.executions = structuredClone(spec.executions);
+    }
     this.recomputeAll();
   }
 
@@ -71,6 +77,7 @@ export abstract class FlowNode
       width: this.width,
       height: this.height,
       isStart: this.isStart,
+      executions: structuredClone(this.executions),
     };
   }
 

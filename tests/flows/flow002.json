@@ -1,0 +1,87 @@
+{
+  "id": "flow002",
+  "model": {
+    "counter": 0
+  },
+  "nodes": [
+    {
+      "id": "loop",
+      "name": "Loop",
+      "type": "",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 100,
+      "isStart": true,
+      "executions": [
+        {
+          "name": "increment",
+          "inputs": [
+            { "name": "in", "source": { "type": "VAR", "variable": "counter", "constant": null } }
+          ],
+          "outputs": [
+            { "name": "out", "source": { "type": "VAR", "variable": "counter", "constant": null } }
+          ]
+        },
+        {
+          "name": "assign",
+          "inputs": [
+            { "name": "in", "source": { "type": "VAR", "variable": "counter", "constant": null } }
+          ],
+          "outputs": [
+            { "name": "out", "source": { "type": "VAR", "variable": "lastCounter", "constant": null } }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "done",
+      "name": "Done",
+      "type": "",
+      "x": 400,
+      "y": 0,
+      "width": 200,
+      "height": 100,
+      "isStart": false,
+      "executions": [
+        {
+          "name": "assign",
+          "inputs": [
+            { "name": "in", "source": { "type": "CONS", "variable": "", "constant": true } }
+          ],
+          "outputs": [
+            { "name": "out", "source": { "type": "VAR", "variable": "finished", "constant": null } }
+          ]
+        }
+      ]
+    }
+  ],
+  "arrows": [
+    {
+      "id": "loop-loop",
+      "originNodeId": "loop",
+      "originAnchor": "bottom",
+      "destinationNodeId": "loop",
+      "destinationAnchor": "top",
+      "conditions": {
+        "kind": "LEAF",
+        "a": { "type": "VAR", "variable": "counter", "constant": null },
+        "type": "<",
+        "b": { "type": "CONS", "variable": "", "constant": 3 }
+      }
+    },
+    {
+      "id": "loop-done",
+      "originNodeId": "loop",
+      "originAnchor": "right",
+      "destinationNodeId": "done",
+      "destinationAnchor": "left",
+      "conditions": {
+        "kind": "LEAF",
+        "a": { "type": "VAR", "variable": "counter", "constant": null },
+        "type": ">=",
+        "b": { "type": "CONS", "variable": "", "constant": 3 }
+      }
+    }
+  ]
+}

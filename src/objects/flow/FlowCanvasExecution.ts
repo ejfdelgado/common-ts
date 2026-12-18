@@ -249,19 +249,23 @@ export class FlowCanvasExecution
     }
   }
 
+  // Runs the functions of the node one after the other, so each one sees what
+  // the previous ones wrote in the model. Throws on the first function that
+  // fails or has no registered executor; runNode records it as a failed try.
   private async executeNode(node: FlowNode): Promise<void> {
-    const model = this.model;
-    for (let i = 0; i < node.executions.length; i++) {
-      const element = node.executions[i];
-      if (element) {
-        const name = element.name;
-        const executor = this.functionExecutors[name];
-        if (executor) {
-          executor.execute(element, model);
-        } else {
-          console.error(`No executor with name ${name}`);
-        }
+    for (const element of node.executions) {
+      const executor = this.getFunctionExecutor(element.name);
+      if (!executor) {
+        throw new Error(`No executor with name ${element.name}`);
       }
+      await executor.execute(element, this.model);
     }
+  }
+
+  // Own keys only, so names like "toString" don't match Object methods
+  getFunctionExecutor(name: string): FunctionExecutor | undefined {
+    return Object.prototype.hasOwnProperty.call(this.functionExecutors, name)
+      ? this.functionExecutors[name]
+      : undefined;
   }
 }
