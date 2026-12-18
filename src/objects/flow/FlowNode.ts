@@ -118,6 +118,6 @@ export class FlowNodeBasic extends FlowNode {
   }
 
   async execute(): Promise<void> {
-    console.log(`Node ${this.id} runnig!`);
+    console.log(`Node ${this.id} running!`);
   }
 }
