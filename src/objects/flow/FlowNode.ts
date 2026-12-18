@@ -1,6 +1,7 @@
 import { IdGen } from "../IdGen.js";
 import { FlowBox } from "./FlowBox.js";
 import type { FlowCanvas } from "./FlowCanvas.js";
+import type { FlowSerializable } from "./FlowSerializable.js";
 
 export interface FlowNodeSpec {
   // provided or system assigned
@@ -16,9 +17,14 @@ export interface FlowNodeSpec {
   width?: number;
   height?: number;
   isStart?: boolean;
+  arrowsOrigin?: string[];
+  arrowsDestination?: string[];
 }
 
-export abstract class FlowNode extends FlowBox {
+export abstract class FlowNode
+  extends FlowBox
+  implements FlowNodeSpec, FlowSerializable
+{
   id: string;
   name: string;
   type: string;
@@ -47,7 +53,24 @@ export abstract class FlowNode extends FlowBox {
     if (!!spec.isStart) {
       this.isStart = true;
     }
+    if (spec.arrowsOrigin) {
+      this.arrowsOrigin = spec.arrowsOrigin;
+    }
+    if (spec.arrowsDestination) {
+      this.arrowsDestination = spec.arrowsDestination;
+    }
     this.recomputeAll();
+  }
+
+  getJson(): FlowNodeSpec {
+    return {
+      id: this.id,
+      name: this.name,
+      type: this.type,
+      arrowsOrigin: this.arrowsOrigin,
+      arrowsDestination: this.arrowsDestination,
+      isStart: this.isStart,
+    };
   }
 
   abstract build(spec: FlowNodeSpec, canvas: FlowCanvas): Promise<FlowNode>;
