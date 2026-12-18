@@ -23,16 +23,21 @@ function leaf(a: DynamicVariableRef, type: ConditionType, b: DynamicVariableRef,
     return negated === undefined ? { kind: "LEAF", a, type, b } : { kind: "LEAF", a, type, b, negated };
 }
 
-function and(...list: CompositeConditionDataType[]): GroupConditionDataType {
-    return { kind: "GROUP", operator: "AND", list };
+function group(...list: CompositeConditionDataType[]): GroupConditionDataType {
+    return { kind: "GROUP", list };
 }
 
-function or(...list: CompositeConditionDataType[]): GroupConditionDataType {
-    return { kind: "GROUP", operator: "OR", list };
+function not(g: GroupConditionDataType): GroupConditionDataType {
+    return { ...g, negated: true };
 }
 
-function not(group: GroupConditionDataType): GroupConditionDataType {
-    return { ...group, negated: true };
+// The item joined to the previous one with AND / OR
+function and<T extends CompositeConditionDataType>(item: T): T {
+    return { ...item, operator: "AND" };
+}
+
+function or<T extends CompositeConditionDataType>(item: T): T {
+    return { ...item, operator: "OR" };
 }
 
 const json = {
@@ -60,67 +65,99 @@ describe("evaluateCompositeCondition", () => {
         it("negated leaf", () => {
             expect(evaluateCompositeCondition(leaf(v("user.age"), ">", c(18), true), json)).toBe(false);
         });
+
+        it("operator of the root is ignored", () => {
+            expect(evaluateCompositeCondition(or(T), json)).toBe(true);
+            expect(evaluateCompositeCondition(or(F), json)).toBe(false);
+        });
     });
 
-    describe("AND group", () => {
+    describe("AND", () => {
         it("true when every item is true", () => {
-            expect(evaluateCompositeCondition(and(T, T2), json)).toBe(true);
+            expect(evaluateCompositeCondition(group(T, and(T2)), json)).toBe(true);
         });
 
         it("false when one item is false", () => {
-            expect(evaluateCompositeCondition(and(T, F, T2), json)).toBe(false);
+            expect(evaluateCompositeCondition(group(T, and(F), and(T2)), json)).toBe(false);
+        });
+
+        it("missing operator means AND", () => {
+            expect(evaluateCompositeCondition(group(T, T2), json)).toBe(true);
+            expect(evaluateCompositeCondition(group(T, F), json)).toBe(false);
         });
 
         it("single item", () => {
-            expect(evaluateCompositeCondition(and(T), json)).toBe(true);
-            expect(evaluateCompositeCondition(and(F), json)).toBe(false);
+            expect(evaluateCompositeCondition(group(T), json)).toBe(true);
+            expect(evaluateCompositeCondition(group(F), json)).toBe(false);
         });
     });
 
-    describe("OR group", () => {
+    describe("OR", () => {
         it("true when one item is true", () => {
-            expect(evaluateCompositeCondition(or(F, F2, T), json)).toBe(true);
+            expect(evaluateCompositeCondition(group(F, or(F2), or(T)), json)).toBe(true);
         });
 
         it("false when every item is false", () => {
-            expect(evaluateCompositeCondition(or(F, F2), json)).toBe(false);
+            expect(evaluateCompositeCondition(group(F, or(F2)), json)).toBe(false);
+        });
+
+        it("operator of the first item is ignored", () => {
+            expect(evaluateCompositeCondition(group(or(F), and(T)), json)).toBe(false);
+            expect(evaluateCompositeCondition(group(and(T), or(F)), json)).toBe(true);
         });
     });
 
+    describe("AND before OR", () => {
+        const cases: [string, GroupConditionDataType, boolean][] = [
+            // Left to right would give (T OR F) AND F = false
+            ["T OR F AND F is T OR (F AND F)", group(T, or(F), and(F2)), true],
+            // Left to right would give (F AND T) OR T = true, same result: both readings agree
+            ["F AND T OR T is (F AND T) OR T", group(F, and(T), or(T2)), true],
+            ["F AND T OR F AND T is false", group(F, and(T), or(F2), and(T2)), false],
+            ["F AND T OR T AND T is true", group(F, and(T), or(T2), and(T)), true],
+            ["T AND F OR F is false", group(T, and(F), or(F2)), false],
+        ];
+        for (const [name, condition, expected] of cases) {
+            it(`${name} -> ${expected}`, () => {
+                expect(evaluateCompositeCondition(condition, json)).toBe(expected);
+            });
+        }
+    });
+
     describe("negated group", () => {
-        it("NOT (true AND true) is false", () => {
-            expect(evaluateCompositeCondition(not(and(T, T2)), json)).toBe(false);
+        it("NOT (T AND T) is false", () => {
+            expect(evaluateCompositeCondition(not(group(T, and(T2))), json)).toBe(false);
         });
 
-        it("NOT (false OR false) is true", () => {
-            expect(evaluateCompositeCondition(not(or(F, F2)), json)).toBe(true);
+        it("NOT (F OR F) is true", () => {
+            expect(evaluateCompositeCondition(not(group(F, or(F2))), json)).toBe(true);
         });
 
         it("negated false behaves as not negated", () => {
-            expect(evaluateCompositeCondition({ ...and(T, T2), negated: false }, json)).toBe(true);
+            expect(evaluateCompositeCondition({ ...group(T, and(T2)), negated: false }, json)).toBe(true);
         });
     });
 
     describe("nested groups", () => {
         it("(F OR T) AND NOT (T AND F) is true", () => {
-            expect(evaluateCompositeCondition(and(or(F, T), not(and(T, F))), json)).toBe(true);
+            expect(evaluateCompositeCondition(group(group(F, or(T)), and(not(group(T, and(F))))), json)).toBe(true);
         });
 
         it("(F OR F2) AND T is false", () => {
-            expect(evaluateCompositeCondition(and(or(F, F2), T), json)).toBe(false);
+            expect(evaluateCompositeCondition(group(group(F, or(F2)), and(T)), json)).toBe(false);
+        });
+
+        it("parentheses change the precedence: (T OR F) AND F is false", () => {
+            expect(evaluateCompositeCondition(group(group(T, or(F)), and(F2)), json)).toBe(false);
         });
 
         it("F OR (T AND (F2 OR T2)) is true", () => {
-            expect(evaluateCompositeCondition(or(F, and(T, or(F2, T2))), json)).toBe(true);
+            expect(evaluateCompositeCondition(group(F, or(group(T, and(group(F2, or(T2)))))), json)).toBe(true);
         });
 
         it("deeply nested negations", () => {
             // NOT (NOT (NOT (T))) -> false
-            expect(evaluateCompositeCondition(not(and(not(and(not(and(T)))))), json)).toBe(false);
-        });
-
-        it("leaves and groups mixed in one list", () => {
-            expect(evaluateCompositeCondition(and(T, or(F, T2), leaf(v("user.active"), "==", c(true))), json)).toBe(true);
+            expect(evaluateCompositeCondition(not(group(not(group(not(group(T)))))), json)).toBe(false);
         });
     });
 
@@ -139,41 +176,36 @@ describe("evaluateCompositeCondition", () => {
         }
         const readsSpy = leaf(v("spy"), "==", c(1));
 
-        it("AND stops at the first false item", () => {
+        it("items after a false item of the same AND run are skipped", () => {
             const { state, data } = spyJson();
-            expect(evaluateCompositeCondition(and(F, readsSpy), data)).toBe(false);
+            expect(evaluateCompositeCondition(group(F, and(readsSpy)), data)).toBe(false);
             expect(state.reads).toBe(0);
         });
 
-        it("OR stops at the first true item", () => {
+        it("the items after a true AND run are skipped", () => {
             const { state, data } = spyJson();
-            expect(evaluateCompositeCondition(or(T, readsSpy), data)).toBe(true);
+            expect(evaluateCompositeCondition(group(T, and(T2), or(readsSpy), and(readsSpy)), data)).toBe(true);
             expect(state.reads).toBe(0);
         });
 
-        it("later items are evaluated when needed", () => {
+        it("the next run is evaluated when the previous one is false", () => {
             const { state, data } = spyJson();
-            expect(evaluateCompositeCondition(and(T, readsSpy), data)).toBe(true);
+            expect(evaluateCompositeCondition(group(F, and(readsSpy), or(readsSpy)), data)).toBe(true);
             expect(state.reads).toBe(1);
         });
     });
 
     describe("empty groups", () => {
-        it("empty AND is true", () => {
-            expect(evaluateCompositeCondition(and(), json)).toBe(true);
+        it("empty group is true", () => {
+            expect(evaluateCompositeCondition(group(), json)).toBe(true);
         });
 
-        it("empty OR is false", () => {
-            expect(evaluateCompositeCondition(or(), json)).toBe(false);
-        });
-
-        it("negated empty groups", () => {
-            expect(evaluateCompositeCondition(not(and()), json)).toBe(false);
-            expect(evaluateCompositeCondition(not(or()), json)).toBe(true);
+        it("negated empty group is false", () => {
+            expect(evaluateCompositeCondition(not(group()), json)).toBe(false);
         });
 
         it("missing list behaves as an empty list", () => {
-            const noList = { kind: "GROUP", operator: "AND" } as unknown as CompositeConditionDataType;
+            const noList = { kind: "GROUP" } as unknown as CompositeConditionDataType;
             expect(evaluateCompositeCondition(noList, json)).toBe(true);
         });
     });
@@ -185,14 +217,20 @@ describe("evaluateCompositeCondition", () => {
         });
 
         it("null item inside a group is false", () => {
-            const withNull = or(F, null as unknown as CompositeConditionDataType);
-            expect(evaluateCompositeCondition(withNull, json)).toBe(false);
-            expect(evaluateCompositeCondition(and(T, null as unknown as CompositeConditionDataType), json)).toBe(false);
+            const nullItem = null as unknown as CompositeConditionDataType;
+            expect(evaluateCompositeCondition(group(F, nullItem), json)).toBe(false);
+            expect(evaluateCompositeCondition(group(T, nullItem), json)).toBe(false);
         });
 
-        it("unknown operator is false, even when negated", () => {
-            const xor = { kind: "GROUP", operator: "XOR", negated: true, list: [T] } as unknown as CompositeConditionDataType;
-            expect(evaluateCompositeCondition(xor, json)).toBe(false);
+        it("unknown operator makes the group false, even when negated", () => {
+            const xor = { ...T, operator: "XOR" } as unknown as CompositeConditionDataType;
+            expect(evaluateCompositeCondition(group(T, xor), json)).toBe(false);
+            expect(evaluateCompositeCondition(not(group(T, xor)), json)).toBe(false);
+        });
+
+        it("unknown operator on the first item is ignored", () => {
+            const xor = { ...T, operator: "XOR" } as unknown as CompositeConditionDataType;
+            expect(evaluateCompositeCondition(group(xor, and(T2)), json)).toBe(true);
         });
 
         it("unknown kind is false", () => {

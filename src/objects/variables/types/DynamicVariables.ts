@@ -54,16 +54,23 @@ export const GROUP_OPERATOR_TYPE: SelectOptionString[] = [
 
 export type GroupOperatorType = "AND" | "OR";
 
+// Fields shared by every item of a composite condition
+export interface CompositeConditionItem {
+  // Joins this item with the previous item of its group.
+  // Ignored on the first item of a group and on the root; missing means AND.
+  operator?: GroupOperatorType;
+}
+
 // A single "a <type> b" comparison inside a composite condition
-export interface LeafConditionDataType extends ConditionDataType {
+export interface LeafConditionDataType extends ConditionDataType, CompositeConditionItem {
   kind: "LEAF";
 }
 
-// The items of list joined by operator; items can be leaves or other groups.
-// An empty AND group is true and an empty OR group is false.
-export interface GroupConditionDataType {
+// The items of list joined by their operators, AND before OR:
+// "a AND b OR c AND d" is "(a AND b) OR (c AND d)".
+// Items can be leaves or other groups. An empty group is true.
+export interface GroupConditionDataType extends CompositeConditionItem {
   kind: "GROUP";
-  operator: GroupOperatorType;
   // When true the result of the whole group is negated
   negated?: boolean;
   list: CompositeConditionDataType[];
