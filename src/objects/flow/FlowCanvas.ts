@@ -1,5 +1,6 @@
 import { IdGen } from "../IdGen.js";
 import {
+  FLOW_ARROW_KINDS,
   FlowArrowBasic,
   type FlowArrow,
   type FlowArrowSpec,
@@ -93,6 +94,9 @@ export abstract class FlowCanvas implements FlowSerializable {
     }
     if (!FLOW_ANCHOR_SIDES.includes(spec.destinationAnchor)) {
       throw new Error(`Invalid destination anchor ${spec.destinationAnchor}`);
+    }
+    if (spec.kind !== undefined && !FLOW_ARROW_KINDS.includes(spec.kind)) {
+      throw new Error(`Invalid arrow kind ${spec.kind}`);
     }
     if (spec.id !== undefined && this.getArrow(spec.id)) {
       throw new Error(`Arrow ${spec.id} already exists`);

@@ -14,6 +14,7 @@ export * from "./objects/flow/FlowCanvas.js";
 export * from "./objects/flow/FlowCanvasExecution.js";
 export * from "./objects/flow/FlowNode.js";
 export * from "./objects/flow/FlowArrow.js";
+export * from "./objects/flow/FlowEventBus.js";
 export * from "./objects/variables/dynamic-variable-tools.js";
 export * from "./objects/variables/types/DynamicVariables.js";
 export * from "./objects/variables/types/SelectOptionTypes.js";

@@ -4,7 +4,10 @@ import { FunAssign } from "../variables/functions/miscelaneous/FunAssign.js";
 import { FunEmit } from "../variables/functions/miscelaneous/FunEmit.js";
 import { FunGetDate } from "../variables/functions/miscelaneous/FunGetDate.js";
 import { FunIncrement } from "../variables/functions/miscelaneous/FunIncrement.js";
+import { SimpleObj } from "../SimpleObj.js";
+import type { FlowArrowKind } from "./FlowArrow.js";
 import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
+import { FlowEventBus, type FlowEventListener } from "./FlowEventBus.js";
 import type { FlowNode } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
 
@@ -14,9 +17,14 @@ export interface FlowNodeStatus {
   // to evaluate true
   executed: boolean;
   // Failed attempts since the node was last activated. Once it reaches
-  // FlowCanvasExecution.MAX_TRIES the node is dead: it stays in
-  // currentNodeIds but is ignored until an arrow activates it again.
+  // FlowCanvasExecution.MAX_TRIES the node is dead: it doesn't run again, and
+  // its onError arrows can take the run elsewhere. Otherwise it stays in
+  // currentNodeIds until an arrow activates it again.
   retryCounter: number;
+  // Time (epoch millis) before which a failed node is not tried again, see
+  // FlowCanvasExecution.retryDelay. 0 when it doesn't wait. A saved status
+  // without it loads as 0.
+  retryAt: number;
   // Index in the node's executions of the next function to run. After a
   // failed try it points to the function that failed, so the next try
   // continues from there instead of running again the ones that succeeded.
@@ -42,9 +50,56 @@ export interface FlowEmitter {
   emit(name: string, data: any): void;
 }
 
-// Receives the data of an event and its name. It may be async: it is not
-// awaited, and a rejection is only logged.
-export type FlowEventListener = (data: any, name: string) => void | Promise<void>;
+// Where the run is, from the statuses in currentNodeIds, checked in order:
+// - running: a node will run on a coming step, right away or once its retry
+//   delay passes
+// - waiting: a node waits for one of its arrows to be true, e.g. after the
+//   model changes: an onSuccess arrow of a node that ran, or an onError arrow
+//   of a dead node
+// - stuck: nothing can run or move on, and a node is dead without onError
+//   arrows, or ran without onSuccess arrows and is not an end node
+// - finished: only end nodes that ran are left
+// - idle: no active node, e.g. a flow without start nodes
+export type FlowRunState = "running" | "waiting" | "stuck" | "finished" | "idle";
+
+// Events the engine emits while it runs a step, with their data. They are a
+// topic of their own, apart from the events a flow emits with emit().
+export interface FlowEngineEvents {
+  // A node starts a try. retryCounter: tries that failed before this one.
+  // nextExecution: the function it starts at.
+  nodeStarted: { nodeId: string; retryCounter: number; nextExecution: number };
+  // A node ran all its functions
+  nodeFinished: { nodeId: string };
+  // A try of a node failed. nextExecution: the function that failed. retryAt:
+  // when it can be tried again. dead: it reached MAX_TRIES and won't run
+  // again until an arrow activates it; retryAt is then 0.
+  nodeFailed: {
+    nodeId: string;
+    errorMessage: string;
+    retryCounter: number;
+    nextExecution: number;
+    retryAt: number;
+    dead: boolean;
+  };
+  // The condition of an arrow was true, so the flow left its origin and
+  // activated its destination. kind onError: the origin had died.
+  arrowTaken: {
+    arrowId: string;
+    kind: FlowArrowKind;
+    originNodeId: string;
+    destinationNodeId: string;
+  };
+  // The step changed the run state to finished
+  flowFinished: { time: number; endNodeIds: string[] };
+  // A step ended; always the last event of a step
+  stepFinished: {
+    time: number;
+    runState: FlowRunState;
+    currentNodeIds: FlowNodeStatus[];
+  };
+}
+
+export type FlowEngineEventName = keyof FlowEngineEvents;
 
 // What loadJson accepts: the run state is optional, so a plain FlowCanvasSpec
 // (a flow that never ran) loads too
@@ -57,6 +112,15 @@ export class FlowCanvasExecution
 {
   // Failed attempts allowed before a node is considered dead
   static MAX_TRIES = 3;
+  // Wait before trying a failed node again (millis): the base after the first
+  // failure, doubled after each one, at most the max. A base of 0 turns the
+  // wait off, so a failed node is tried again on the next step.
+  static RETRY_BASE_DELAY = 1000;
+  static RETRY_MAX_DELAY = 60_000;
+  // Path in the model where the error of the last node that died is written,
+  // as { nodeId, errorMessage, timestamp }, for the conditions of onError
+  // arrows and the nodes they lead to. "" turns it off.
+  static ERROR_VARIABLE = "lastError";
 
   time: number = 0;
   currentNodeIds: FlowNodeStatus[] = [];
@@ -66,8 +130,10 @@ export class FlowCanvasExecution
   // Guards against overlapping execute() calls (e.g. from a timer)
   private running = false;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
-  // Listeners by event name. Not part of the saved state.
-  private listeners = new Map<string, Set<FlowEventListener>>();
+  // Two topics, with their own listeners, not part of the saved state: the
+  // events of the flow (its "emit" functions) and the events of the engine
+  private flowEvents = new FlowEventBus<{ [name: string]: any }>();
+  private engineEvents = new FlowEventBus<FlowEngineEvents>("engine");
 
   constructor(id?: string) {
     super(id);
@@ -135,7 +201,8 @@ export class FlowCanvasExecution
 
   // Copies of the saved statuses. Throws if one points to a node that isn't
   // on the canvas, appears twice, or has invalid fields. nextExecution
-  // defaults to 0 and can't be past the end of the node's executions.
+  // defaults to 0 and can't be past the end of the node's executions; retryAt
+  // defaults to 0.
   private parseStatuses(list: FlowNodeStatus[]): FlowNodeStatus[] {
     if (!Array.isArray(list)) {
       throw new Error("currentNodeIds must be a list");
@@ -147,6 +214,7 @@ export class FlowCanvasExecution
         executed,
         retryCounter,
         nextExecution = 0,
+        retryAt = 0,
       } = (item ?? {}) as Partial<FlowNodeStatus>;
       const node = typeof nodeId == "string" ? this.getNode(nodeId) : undefined;
       if (!node) {
@@ -161,7 +229,10 @@ export class FlowCanvasExecution
         retryCounter! < 0 ||
         !Number.isInteger(nextExecution) ||
         nextExecution < 0 ||
-        nextExecution > node.executions.length
+        nextExecution > node.executions.length ||
+        typeof retryAt != "number" ||
+        !Number.isFinite(retryAt) ||
+        retryAt < 0
       ) {
         throw new Error(`Invalid status for node ${node.id}`);
       }
@@ -171,6 +242,7 @@ export class FlowCanvasExecution
         executed,
         retryCounter: retryCounter!,
         nextExecution,
+        retryAt,
       };
     });
   }
@@ -184,7 +256,13 @@ export class FlowCanvasExecution
   // Status of a node that was just activated: it runs on the next step,
   // from its first function
   private static activeStatus(nodeId: string): FlowNodeStatus {
-    return { nodeId, executed: false, retryCounter: 0, nextExecution: 0 };
+    return {
+      nodeId,
+      executed: false,
+      retryCounter: 0,
+      nextExecution: 0,
+      retryAt: 0,
+    };
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors
@@ -199,9 +277,94 @@ export class FlowCanvasExecution
     return !status.executed && status.retryCounter >= cls.MAX_TRIES;
   }
 
+  // Wait (millis) before the next try of a node that failed the given number
+  // of times: RETRY_BASE_DELAY, doubled after each failure, at most
+  // RETRY_MAX_DELAY. 0 before any failure or when the base is 0.
+  retryDelay(failures: number): number {
+    const cls = this.constructor as typeof FlowCanvasExecution;
+    if (failures < 1 || cls.RETRY_BASE_DELAY <= 0) {
+      return 0;
+    }
+    return Math.min(
+      cls.RETRY_BASE_DELAY * 2 ** (failures - 1),
+      cls.RETRY_MAX_DELAY,
+    );
+  }
+
+  // The arrow kind that can move the node on now: onSuccess once it ran
+  // (none for an end node, where the run stops), onError once it died, none
+  // while it still has to run
+  private movingKind(
+    node: FlowNode,
+    status: FlowNodeStatus,
+  ): FlowArrowKind | null {
+    if (status.executed) {
+      return node.isEnd ? null : "onSuccess";
+    }
+    return this.isDead(status) ? "onError" : null;
+  }
+
+  private hasArrows(node: FlowNode, kind: FlowArrowKind): boolean {
+    return node
+      .getArrowsOrigin()
+      .some((arrowId) => this.getArrow(arrowId)?.kind == kind);
+  }
+
+  // See FlowRunState. Statuses of removed nodes are ignored.
+  getRunState(): FlowRunState {
+    let waiting = false;
+    let stuck = false;
+    let ended = false;
+    for (const status of this.currentNodeIds) {
+      const node = this.getNode(status.nodeId);
+      if (!node) {
+        continue;
+      }
+      const kind = this.movingKind(node, status);
+      if (!status.executed && !kind) {
+        // Still has to run, maybe after its retry delay
+        return "running";
+      }
+      if (status.executed && node.isEnd) {
+        ended = true;
+      } else if (kind && this.hasArrows(node, kind)) {
+        waiting = true;
+      } else {
+        // Dead or ran, with nowhere to go
+        stuck = true;
+      }
+    }
+    if (waiting) {
+      return "waiting";
+    }
+    if (stuck) {
+      return "stuck";
+    }
+    return ended ? "finished" : "idle";
+  }
+
+  // Calls listener each time the engine emits the event name while it runs a
+  // step. Returns a function that unsubscribes it. Listeners are called during
+  // the step: a call to execute() or loadJson() from a listener is skipped or
+  // throws, so schedule it instead (e.g. with setTimeout).
+  subscribeEngine<K extends FlowEngineEventName>(
+    name: K,
+    listener: FlowEventListener<FlowEngineEvents[K], K>,
+  ): () => void {
+    return this.engineEvents.subscribe(name, listener);
+  }
+
+  // Returns false if the listener was not subscribed to name
+  unsubscribeEngine<K extends FlowEngineEventName>(
+    name: K,
+    listener: FlowEventListener<FlowEngineEvents[K], K>,
+  ): boolean {
+    return this.engineEvents.unsubscribe(name, listener);
+  }
+
   // One step of the flow. Call it repeatedly (e.g. from a timer or after the
   // model changes). A call made while the previous one is still running is
-  // skipped.
+  // skipped. Emits the engine events of the step (see FlowEngineEvents).
   async execute() {
     if (this.running) {
       return;
@@ -213,10 +376,15 @@ export class FlowCanvasExecution
       this.currentNodeIds = this.currentNodeIds.filter((status) =>
         this.getNode(status.nodeId),
       );
+      const previousRunState = this.getRunState();
 
-      // 1. Run every pending node at the same time, one try each per step
+      // 1. Run every pending node at the same time, one try each per step.
+      // A failed node waits until its retryAt.
       const pending = this.currentNodeIds.filter(
-        (status) => !status.executed && !this.isDead(status),
+        (status) =>
+          !status.executed &&
+          !this.isDead(status) &&
+          status.retryAt <= this.time,
       );
       await Promise.all(
         pending.map((status) =>
@@ -224,23 +392,34 @@ export class FlowCanvasExecution
         ),
       );
 
-      // 2. Evaluate the outgoing arrows of the nodes that already ran
-      // successfully. Pending, failed and dead nodes don't move on.
+      // 2. Evaluate the outgoing arrows that can move each node on: the
+      // onSuccess arrows of the nodes that ran (except end nodes, where the
+      // run stops) and the onError arrows of the dead ones. Pending and
+      // failed nodes don't move on.
       const origins = new Set<string>();
       const destinations = new Set<string>();
+      const taken: FlowEngineEvents["arrowTaken"][] = [];
       for (const status of this.currentNodeIds) {
-        if (!status.executed) {
+        const node = this.getNode(status.nodeId)!;
+        const kind = this.movingKind(node, status);
+        if (!kind) {
           continue;
         }
-        const node = this.getNode(status.nodeId)!;
         for (const arrowId of node.getArrowsOrigin()) {
           const arrow = this.getArrow(arrowId);
           if (
             arrow &&
+            arrow.kind == kind &&
             evaluateCompositeCondition(arrow.conditions, this.model)
           ) {
             origins.add(arrow.originNodeId);
             destinations.add(arrow.destinationNodeId);
+            taken.push({
+              arrowId: arrow.id,
+              kind: arrow.kind,
+              originNodeId: arrow.originNodeId,
+              destinationNodeId: arrow.destinationNodeId,
+            });
           }
         }
       }
@@ -264,25 +443,75 @@ export class FlowCanvasExecution
           this.currentNodeIds.push(status);
         }
       }
+
+      // 5. Report the moves and the end of the step, once the statuses are
+      // up to date
+      for (const arrow of taken) {
+        this.engineEvents.emit("arrowTaken", arrow);
+      }
+      const runState = this.getRunState();
+      if (runState == "finished" && previousRunState != "finished") {
+        this.engineEvents.emit("flowFinished", {
+          time: this.time,
+          endNodeIds: this.currentNodeIds.map((status) => status.nodeId),
+        });
+      }
+      this.engineEvents.emit("stepFinished", {
+        time: this.time,
+        runState,
+        currentNodeIds: this.currentNodeIds,
+      });
     } finally {
       this.running = false;
     }
   }
 
-  // Never rejects, so Promise.all always waits for every node
+  // Never rejects, so Promise.all always waits for every node. The events are
+  // emitted outside the try, so a listener can't turn a success into a failure.
   private async runNode(node: FlowNode, status: FlowNodeStatus) {
+    this.engineEvents.emit("nodeStarted", {
+      nodeId: node.id,
+      retryCounter: status.retryCounter,
+      nextExecution: status.nextExecution,
+    });
+    let errorMessage: string | null = null;
     try {
       await this.executeNode(node, status);
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error);
+    }
+    if (errorMessage === null) {
       status.executed = true;
       status.nextExecution = 0;
-    } catch (error) {
-      // status.nextExecution stays at the function that failed
-      status.retryCounter++;
-      this.errors.push({
-        timestamp: Date.now(),
-        nodeId: node.id,
-        errorMessage: error instanceof Error ? error.message : String(error),
-      });
+      status.retryAt = 0;
+      this.engineEvents.emit("nodeFinished", { nodeId: node.id });
+      return;
+    }
+    // status.nextExecution stays at the function that failed
+    status.retryCounter++;
+    const timestamp = Date.now();
+    const dead = this.isDead(status);
+    status.retryAt = dead ? 0 : timestamp + this.retryDelay(status.retryCounter);
+    this.errors.push({ timestamp, nodeId: node.id, errorMessage });
+    if (dead) {
+      this.writeLastError({ nodeId: node.id, errorMessage, timestamp });
+    }
+    this.engineEvents.emit("nodeFailed", {
+      nodeId: node.id,
+      errorMessage,
+      retryCounter: status.retryCounter,
+      nextExecution: status.nextExecution,
+      retryAt: status.retryAt,
+      dead,
+    });
+  }
+
+  // Writes the error of a node that died at ERROR_VARIABLE, before the
+  // arrows are evaluated. Skipped if the model is not an object.
+  private writeLastError(error: FlowExecutionError) {
+    const cls = this.constructor as typeof FlowCanvasExecution;
+    if (this.model !== null && typeof this.model == "object") {
+      SimpleObj.recreate(this.model, cls.ERROR_VARIABLE, { ...error });
     }
   }
 
@@ -315,58 +544,23 @@ export class FlowCanvasExecution
       : undefined;
   }
 
-  // Calls listener each time the event name is emitted, e.g. by the "emit"
-  // function of a node. Returns a function that unsubscribes it. Subscribing
-  // the same listener twice to the same name has no effect.
+  // Calls listener each time the flow emits the event name, e.g. with the
+  // "emit" function of a node. Returns a function that unsubscribes it.
+  // Subscribing the same listener twice to the same name has no effect.
   subscribe(name: string, listener: FlowEventListener): () => void {
-    let set = this.listeners.get(name);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(name, set);
-    }
-    set.add(listener);
-    return () => {
-      this.unsubscribe(name, listener);
-    };
+    return this.flowEvents.subscribe(name, listener);
   }
 
   // Returns false if the listener was not subscribed to name
   unsubscribe(name: string, listener: FlowEventListener): boolean {
-    const set = this.listeners.get(name);
-    if (!set || !set.delete(listener)) {
-      return false;
-    }
-    if (set.size == 0) {
-      this.listeners.delete(name);
-    }
-    return true;
+    return this.flowEvents.unsubscribe(name, listener);
   }
 
-  // Calls the listeners of name in the order they subscribed, each with its
-  // own copy of data, which must be plain data. A listener that throws or
-  // rejects is logged and doesn't stop the others or fail the node: a failed
-  // node would emit again on its retry, and the listeners before it would
-  // get the event twice.
+  // Notifies the listeners of the flow event name (see FlowEventBus). A
+  // listener that throws or rejects doesn't fail the node: a failed node
+  // would emit again on its retry, and the listeners before it would get the
+  // event twice.
   emit(name: string, data: any): void {
-    const set = this.listeners.get(name);
-    if (!set) {
-      return;
-    }
-    // A copy, so listeners that subscribe or unsubscribe while being notified
-    // don't change who gets this event
-    for (const listener of [...set]) {
-      try {
-        const result = listener(structuredClone(data), name);
-        if (result instanceof Promise) {
-          result.catch((error) => this.logListenerError(name, error));
-        }
-      } catch (error) {
-        this.logListenerError(name, error);
-      }
-    }
-  }
-
-  private logListenerError(name: string, error: unknown) {
-    console.error(`Listener of event ${name} failed`, error);
+    this.flowEvents.emit(name, data);
   }
 }

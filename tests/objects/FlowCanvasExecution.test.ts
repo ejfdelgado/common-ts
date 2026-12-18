@@ -1,15 +1,34 @@
 import { readFile } from "node:fs/promises";
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 
 import {
   FlowCanvasExecution,
+  type FlowEngineEventName,
   type FlowNodeStatus,
+  type FlowRunState,
 } from "../../src/objects/flow/FlowCanvasExecution.js";
 import {
   FunctionExecutor,
   type FunctionType,
 } from "../../src/objects/variables/functions/FunctionType.js";
 import { FunIncrement } from "../../src/objects/variables/functions/miscelaneous/FunIncrement.js";
+
+// Date.now() of the tests: it only moves when a test moves it, so retry
+// delays don't depend on the real time
+let now = 0;
+beforeEach(() => {
+  now = Date.UTC(2026, 0, 1);
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// Moves the clock past any retry delay, then runs a step
+async function retryStep(canvas: FlowCanvasExecution) {
+  now += FlowCanvasExecution.RETRY_MAX_DELAY;
+  await canvas.execute();
+}
 
 async function readFlow(name: string): Promise<any> {
   const url = new URL(`../flows/${name}`, import.meta.url);
@@ -38,8 +57,9 @@ function nodeStatus(
   executed: boolean,
   retryCounter: number,
   nextExecution = 0,
+  retryAt = 0,
 ): FlowNodeStatus {
-  return { nodeId, executed, retryCounter, nextExecution };
+  return { nodeId, executed, retryCounter, nextExecution, retryAt };
 }
 
 // Sends its "value" input. The first `failures` calls fail, as a network
@@ -99,6 +119,42 @@ async function runFlow002(canvas: FlowCanvasExecution) {
   for (let i = 0; i < 4; i++) {
     await canvas.execute();
   }
+}
+
+const ENGINE_EVENTS: FlowEngineEventName[] = [
+  "nodeStarted",
+  "nodeFinished",
+  "nodeFailed",
+  "arrowTaken",
+  "flowFinished",
+  "stepFinished",
+];
+
+// Records every engine event as [name, data]
+function recordEngine(canvas: FlowCanvasExecution): [string, any][] {
+  const log: [string, any][] = [];
+  for (const name of ENGINE_EVENTS) {
+    canvas.subscribeEngine(name, (data, eventName) => {
+      log.push([eventName, data]);
+    });
+  }
+  return log;
+}
+
+// Runs the given number of steps, each one past any retry delay, and returns
+// the engine events of each one
+async function engineSteps(
+  canvas: FlowCanvasExecution,
+  count: number,
+): Promise<[string, any][][]> {
+  const log = recordEngine(canvas);
+  const steps: [string, any][][] = [];
+  for (let i = 0; i < count; i++) {
+    const start = log.length;
+    await retryStep(canvas);
+    steps.push(log.slice(start));
+  }
+  return steps;
 }
 
 // Always fails
@@ -243,20 +299,26 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
       const tries = FlowCanvasExecution.MAX_TRIES;
 
       for (let i = 1; i <= tries; i++) {
-        await canvas.execute();
-        // A failed node neither finishes nor follows its arrows
+        await retryStep(canvas);
+        // A failed node neither finishes nor follows its arrows. It waits
+        // before its next try, unless it died.
+        const retryAt = i < tries ? now + canvas.retryDelay(i) : 0;
         expect(canvas.currentNodeIds).toEqual([
-          nodeStatus("loop", false, i),
+          nodeStatus("loop", false, i, 0, retryAt),
         ]);
       }
       expect(canvas.isDead(canvas.currentNodeIds[0]!)).toBe(true);
 
       // A dead node is not run again
-      await canvas.execute();
+      await retryStep(canvas);
       expect(canvas.errors.map((error) => [error.nodeId, error.errorMessage])).toEqual(
         Array.from({ length: tries }, () => ["loop", errorMessage]),
       );
-      expect(canvas.model).toEqual({ counter: 0 });
+      // The node died: its error is in the model, for onError arrows
+      expect(canvas.model).toEqual({
+        counter: 0,
+        lastError: { nodeId: "loop", errorMessage, timestamp: expect.any(Number) },
+      });
     },
   );
 });
@@ -273,12 +335,15 @@ describe("FlowCanvasExecution flow002 retries", () => {
     await canvas.execute();
     expect(canvas.model).toEqual({ counter: 1 });
     expect(notify.sent).toEqual([]);
-    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 1)]);
+    expect(canvas.currentNodeIds).toEqual([
+      nodeStatus("loop", false, 1, 1, now + canvas.retryDelay(1)),
+    ]);
     expect(canvas.errors.map((error) => error.errorMessage)).toEqual(["network down"]);
 
-    // Step 2: only notify runs, with the counter still at 1. The node
-    // finishes and the self-arrow activates it again from its first function.
-    await canvas.execute();
+    // Step 2, after the retry delay: only notify runs, with the counter still
+    // at 1. The node finishes and the self-arrow activates it again from its
+    // first function.
+    await retryStep(canvas);
     expect(canvas.model).toEqual({ counter: 1 });
     expect(notify.sent).toEqual([1]);
     expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0, 0)]);
@@ -304,12 +369,16 @@ describe("FlowCanvasExecution flow002 retries", () => {
     const tries = FlowCanvasExecution.MAX_TRIES;
 
     for (let i = 1; i <= tries; i++) {
-      await canvas.execute();
-      expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, i, 1)]);
+      await retryStep(canvas);
+      const retryAt = i < tries ? now + canvas.retryDelay(i) : 0;
+      expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, i, 1, retryAt)]);
     }
     expect(canvas.isDead(canvas.currentNodeIds[0]!)).toBe(true);
     // Incremented once, by the first try
-    expect(canvas.model).toEqual({ counter: 1 });
+    expect(canvas.model).toEqual({
+      counter: 1,
+      lastError: { nodeId: "loop", errorMessage: "network down", timestamp: now },
+    });
     expect(notify.sent).toEqual([]);
   });
 
@@ -318,18 +387,19 @@ describe("FlowCanvasExecution flow002 retries", () => {
     canvas.registerFunctionExecutor(new FunNotify(1));
     await canvas.execute();
 
-    // Through JSON text, as it would be stored
+    // Through JSON text, as it would be stored, with the time of the next try
+    const failed = nodeStatus("loop", false, 1, 1, now + canvas.retryDelay(1));
     const saved = JSON.parse(JSON.stringify(canvas.getJson()));
-    expect(saved.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 1)]);
+    expect(saved.currentNodeIds).toEqual([failed]);
 
     const restored = new FlowCanvasExecution();
     const notify = new FunNotify(0);
     restored.registerFunctionExecutor(notify);
     await restored.loadJson(saved);
-    expect(restored.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 1)]);
+    expect(restored.currentNodeIds).toEqual([failed]);
 
     // Continues at notify: the counter is not incremented again
-    await restored.execute();
+    await retryStep(restored);
     expect(restored.model).toEqual({ counter: 1 });
     expect(notify.sent).toEqual([1]);
     expect(restored.currentNodeIds).toEqual([nodeStatus("loop", false, 0, 0)]);
@@ -395,10 +465,6 @@ describe("FlowCanvasExecution flow002 retries", () => {
 // The "emit" function of a node notifies the listeners subscribed to the
 // canvas
 describe("FlowCanvasExecution flow002 events", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("notifies a listener each time the loop emits", async () => {
     const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
     const ticks: any[] = [];
@@ -540,7 +606,385 @@ describe("FlowCanvasExecution flow002 events", () => {
       "emit needs a non-empty name, got null",
     ]);
     // The retry continues at emit: increment and assign already ran
-    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 2)]);
+    expect(canvas.currentNodeIds).toEqual([
+      nodeStatus("loop", false, 1, 2, now + canvas.retryDelay(1)),
+    ]);
     expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
+  });
+});
+
+// The engine reports what happens in each step on its own topic, apart from
+// the events the flow emits
+describe("FlowCanvasExecution engine events", () => {
+  it("reports each step of the counter loop", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const steps = await engineSteps(canvas, 5);
+
+    expect(steps.map((step) => step.map(([name]) => name))).toEqual([
+      ["nodeStarted", "nodeFinished", "arrowTaken", "stepFinished"],
+      ["nodeStarted", "nodeFinished", "arrowTaken", "stepFinished"],
+      ["nodeStarted", "nodeFinished", "arrowTaken", "stepFinished"],
+      // "done" is an end node: the run finishes when it runs
+      ["nodeStarted", "nodeFinished", "flowFinished", "stepFinished"],
+      // Nothing left to run, and flowFinished is not repeated
+      ["stepFinished"],
+    ]);
+
+    // Step 1: "loop" runs and its self-arrow activates it again
+    expect(steps[0]).toEqual([
+      ["nodeStarted", { nodeId: "loop", retryCounter: 0, nextExecution: 0 }],
+      ["nodeFinished", { nodeId: "loop" }],
+      [
+        "arrowTaken",
+        { arrowId: "loop-loop", kind: "onSuccess", originNodeId: "loop", destinationNodeId: "loop" },
+      ],
+      [
+        "stepFinished",
+        { time: expect.any(Number), runState: "running", currentNodeIds: [nodeStatus("loop", false, 0)] },
+      ],
+    ]);
+    // Step 3: the counter reaches 3 and the flow leaves the loop
+    expect(steps[2]![2]).toEqual([
+      "arrowTaken",
+      { arrowId: "loop-done", kind: "onSuccess", originNodeId: "loop", destinationNodeId: "done" },
+    ]);
+    // Step 4: "done" runs
+    expect(steps[3]!.slice(2)).toEqual([
+      ["flowFinished", { time: expect.any(Number), endNodeIds: ["done"] }],
+      [
+        "stepFinished",
+        { time: expect.any(Number), runState: "finished", currentNodeIds: [nodeStatus("done", true, 0)] },
+      ],
+    ]);
+  });
+
+  it("reports each failed try and the one that kills the node", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      nodeSpec(spec, "loop").executions = [{ name: "fail", inputs: [], outputs: [] }];
+    });
+    canvas.registerFunctionExecutor(new FunFail());
+    const tries = FlowCanvasExecution.MAX_TRIES;
+    const start = now;
+    const steps = await engineSteps(canvas, tries);
+
+    // engineSteps runs step i at start + i * RETRY_MAX_DELAY
+    const stepTime = (i: number) => start + i * FlowCanvasExecution.RETRY_MAX_DELAY;
+    const events = steps.flat();
+    expect(events.filter(([name]) => name == "nodeFailed").map(([, data]) => data)).toEqual(
+      Array.from({ length: tries }, (_, i) => ({
+        nodeId: "loop",
+        errorMessage: "boom",
+        retryCounter: i + 1,
+        nextExecution: 0,
+        retryAt: i + 1 == tries ? 0 : stepTime(i + 1) + canvas.retryDelay(i + 1),
+        dead: i + 1 == tries,
+      })),
+    );
+    expect(events.some(([name]) => name == "nodeFinished" || name == "arrowTaken")).toBe(false);
+    expect(
+      events.filter(([name]) => name == "stepFinished").map(([, data]) => data.runState),
+    ).toEqual([...Array(tries - 1).fill("running"), "stuck"]);
+  });
+
+  it("keeps engine events and flow events apart", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => withTick(spec));
+    const engineLog = recordEngine(canvas);
+    // Flow listeners with engine event names
+    const flowListener = vi.fn();
+    canvas.subscribe("nodeStarted", flowListener);
+    canvas.subscribe("stepFinished", flowListener);
+    const ticks = vi.fn();
+    canvas.subscribe("tick", ticks);
+
+    await runFlow002(canvas);
+    expect(flowListener).not.toHaveBeenCalled();
+    expect(ticks).toHaveBeenCalledTimes(3);
+    expect(engineLog.map(([name]) => name)).not.toContain("tick");
+
+    // A flow event named like an engine event doesn't reach the engine topic
+    const count = engineLog.length;
+    canvas.emit("stepFinished", {});
+    expect(engineLog).toHaveLength(count);
+    expect(flowListener).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops notifying an engine listener once it unsubscribes", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const listener = vi.fn();
+    const unsubscribe = canvas.subscribeEngine("stepFinished", listener);
+
+    await canvas.execute();
+    unsubscribe();
+    await canvas.execute();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(canvas.unsubscribeEngine("stepFinished", listener)).toBe(false);
+  });
+
+  it("doesn't let a throwing engine listener fail a node or stop the run", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    canvas.subscribeEngine("nodeFinished", () => {
+      throw new Error("listener bug");
+    });
+
+    await runFlow002(canvas);
+    expect(canvas.errors).toEqual([]);
+    expect(canvas.getRunState()).toBe("finished");
+    expect(canvas.model).toEqual({ counter: 3, lastCounter: 3, finished: true });
+    // "loop" finished 3 times and "done" once
+    expect(log).toHaveBeenCalledTimes(4);
+    expect(log.mock.calls[0]![0]).toBe("Listener of engine event nodeFinished failed");
+  });
+
+  it("gives listeners a copy of the statuses", async () => {
+    const canvas = await loadFlow("flow002.json");
+    canvas.subscribeEngine("stepFinished", (data) => {
+      data.currentNodeIds.length = 0;
+    });
+    await canvas.execute();
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0)]);
+  });
+
+  it("skips a step started from a listener while the step runs", async () => {
+    const canvas = await loadFlow("flow002.json");
+    let nested: Promise<void> | undefined;
+    canvas.subscribeEngine("stepFinished", () => {
+      nested ??= canvas.execute();
+    });
+    await canvas.execute();
+    await nested;
+    expect(canvas.model.counter).toBe(1);
+  });
+});
+
+// getRunState() tells where the run is from the active nodes. In flow002,
+// "done" is an end node.
+describe("FlowCanvasExecution run state", () => {
+  it("follows the counter loop until it finishes", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const states = [canvas.getRunState()];
+    for (let i = 0; i < 5; i++) {
+      await canvas.execute();
+      states.push(canvas.getRunState());
+    }
+    expect(states).toEqual(["running", "running", "running", "running", "finished", "finished"]);
+  });
+
+  const dead = FlowCanvasExecution.MAX_TRIES;
+  it.each<{ label: string; statuses: FlowNodeStatus[]; state: FlowRunState }>([
+    { label: "no active node", statuses: [], state: "idle" },
+    { label: "a pending node", statuses: [nodeStatus("loop", false, 0)], state: "running" },
+    {
+      label: "a pending node next to a dead one",
+      statuses: [nodeStatus("loop", false, dead, 1), nodeStatus("done", false, 0)],
+      state: "running",
+    },
+    {
+      label: "a node that ran and has outgoing arrows",
+      statuses: [nodeStatus("loop", true, 0)],
+      state: "waiting",
+    },
+    {
+      label: "a waiting node next to a reached end",
+      statuses: [nodeStatus("loop", true, 0), nodeStatus("done", true, 0)],
+      state: "waiting",
+    },
+    { label: "a dead node", statuses: [nodeStatus("loop", false, dead, 1)], state: "stuck" },
+    {
+      label: "a dead node next to a reached end",
+      statuses: [nodeStatus("loop", false, dead, 1), nodeStatus("done", true, 0)],
+      state: "stuck",
+    },
+    { label: "only reached ends", statuses: [nodeStatus("done", true, 0)], state: "finished" },
+  ])("is $state with $label", async ({ statuses, state }) => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.currentNodeIds = statuses;
+    });
+    expect(canvas.getRunState()).toBe(state);
+  });
+
+  it("is stuck at a node without outgoing arrows, unless it is an end node", async () => {
+    // In flow001, "second" has no outgoing arrows and is not an end node
+    const canvas = await loadFlow("flow001.json");
+    await canvas.execute();
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("stuck");
+
+    const ended = await loadFlow("flow001.json", (spec) => {
+      nodeSpec(spec, "second").isEnd = true;
+    });
+    await ended.execute();
+    await ended.execute();
+    expect(ended.getRunState()).toBe("finished");
+  });
+
+  it("waits until a change of the model makes an arrow true", async () => {
+    // Without its self-arrow, "loop" runs once and waits for counter >= 3
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.arrows = spec.arrows.filter((arrow: any) => arrow.id != "loop-loop");
+    });
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("waiting");
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("waiting");
+    expect(canvas.model.counter).toBe(1);
+
+    canvas.model.counter = 3;
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("running");
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("finished");
+  });
+
+  it("ignores the outgoing arrows of an end node", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.arrows.push({
+        id: "done-loop",
+        originNodeId: "done",
+        originAnchor: "bottom",
+        destinationNodeId: "loop",
+        destinationAnchor: "bottom",
+      });
+    });
+    await runFlow002(canvas);
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("finished");
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("done", true, 0)]);
+    expect(canvas.model.counter).toBe(3);
+  });
+
+  it("doesn't emit flowFinished for a run loaded already finished", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.currentNodeIds = [nodeStatus("done", true, 0)];
+    });
+    const finished = vi.fn();
+    canvas.subscribeEngine("flowFinished", finished);
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("finished");
+    expect(finished).not.toHaveBeenCalled();
+  });
+
+  it("keeps isEnd when saved and loaded", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const saved = JSON.parse(JSON.stringify(canvas.getJson()));
+    expect(nodeSpec(saved, "done").isEnd).toBe(true);
+    expect(nodeSpec(saved, "loop").isEnd).toBe(false);
+
+    const restored = new FlowCanvasExecution();
+    await restored.loadJson(saved);
+    expect(restored.getNode("done")!.isEnd).toBe(true);
+    expect(restored.getNode("loop")!.isEnd).toBe(false);
+  });
+});
+
+// A node that keeps failing waits longer before each try and, once it dies,
+// its onError arrows take the run elsewhere
+describe("FlowCanvasExecution failures", () => {
+  it("follows the onError arrow of a node that dies, with its error in the model", async () => {
+    // "loop" can't notify, so it dies on its last try. Its onError arrow
+    // leads to "fallback", an end node that keeps the reason of the failure.
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      withNotify(spec);
+      spec.nodes.push({
+        id: "fallback",
+        type: "",
+        isEnd: true,
+        executions: [
+          {
+            name: "assign",
+            inputs: [
+              { name: "in", source: { type: "VAR", variable: "lastError.errorMessage", constant: null } },
+            ],
+            outputs: [
+              { name: "out", source: { type: "VAR", variable: "failureReason", constant: null } },
+            ],
+          },
+        ],
+      });
+      spec.arrows.push({
+        id: "loop-fallback",
+        kind: "onError",
+        originNodeId: "loop",
+        originAnchor: "bottom",
+        destinationNodeId: "fallback",
+        destinationAnchor: "top",
+      });
+    });
+    canvas.registerFunctionExecutor(new FunNotify(Infinity));
+    const taken: any[] = [];
+    canvas.subscribeEngine("arrowTaken", (data) => {
+      taken.push(data);
+    });
+    const tries = FlowCanvasExecution.MAX_TRIES;
+
+    // The tries before the last one fail and the node waits for the next one
+    await canvas.execute();
+    for (let i = 2; i < tries; i++) {
+      await retryStep(canvas);
+    }
+    expect(canvas.currentNodeIds).toEqual([
+      nodeStatus("loop", false, tries - 1, 1, now + canvas.retryDelay(tries - 1)),
+    ]);
+    expect(canvas.getRunState()).toBe("running");
+    expect(taken).toEqual([]);
+
+    // The last try fails: the node dies, its error goes to the model, and
+    // its onError arrow takes the run to "fallback"
+    await retryStep(canvas);
+    const lastError = { nodeId: "loop", errorMessage: "network down", timestamp: now };
+    expect(canvas.model.lastError).toEqual(lastError);
+    expect(taken).toEqual([
+      { arrowId: "loop-fallback", kind: "onError", originNodeId: "loop", destinationNodeId: "fallback" },
+    ]);
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("fallback", false, 0)]);
+
+    // "fallback" runs and the run finishes there, not at "done"
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 1, lastError, failureReason: "network down" });
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("fallback", true, 0)]);
+    expect(canvas.getRunState()).toBe("finished");
+    expect(canvas.errors).toHaveLength(tries);
+  });
+
+  it("waits longer before each new try, doubling the delay up to its max", async () => {
+    // Enough tries to reach the max delay
+    class PatientCanvas extends FlowCanvasExecution {
+      static override MAX_TRIES = 9;
+    }
+    const spec = await readFlow("flow002.json");
+    nodeSpec(spec, "loop").executions = [{ name: "fail", inputs: [], outputs: [] }];
+    const canvas = new PatientCanvas();
+    await canvas.loadJson(spec);
+    canvas.registerFunctionExecutor(new FunFail());
+    const started = vi.fn();
+    canvas.subscribeEngine("nodeStarted", started);
+
+    const delays: number[] = [];
+    await canvas.execute();
+    for (let failures = 1; failures < PatientCanvas.MAX_TRIES; failures++) {
+      const retryAt = canvas.currentNodeIds[0]!.retryAt;
+      delays.push(retryAt - now);
+
+      // 1 ms before its retryAt the node is skipped, and the run still
+      // counts it as running
+      now = retryAt - 1;
+      await canvas.execute();
+      expect(started).toHaveBeenCalledTimes(failures);
+      expect(canvas.getRunState()).toBe("running");
+
+      // At its retryAt it is tried again
+      now = retryAt;
+      await canvas.execute();
+      expect(started).toHaveBeenCalledTimes(failures + 1);
+    }
+
+    // RETRY_BASE_DELAY (1s), doubled after each failure, at most
+    // RETRY_MAX_DELAY (60s)
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    // The last try killed the node: it has no next try to wait for
+    expect(canvas.currentNodeIds).toEqual([
+      nodeStatus("loop", false, PatientCanvas.MAX_TRIES, 0, 0),
+    ]);
+    expect(canvas.getRunState()).toBe("stuck");
   });
 });
