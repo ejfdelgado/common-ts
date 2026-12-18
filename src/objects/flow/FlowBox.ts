@@ -27,6 +27,7 @@ export abstract class FlowBox {
   // corners
   corners: Point2D[] = [];
   anchors: Point2D[] = [];
+  controls: Point2D[] = [];
 
   recomputeCorners() {
     this.corners = FlowBox.computeCorners(this);
@@ -34,6 +35,12 @@ export abstract class FlowBox {
 
   recomputeAnchors() {
     this.anchors = FlowBox.computeAnchors(this);
+  }
+
+  recomputeAll() {
+    this.recomputeAnchors();
+    this.recomputeCorners();
+    this.controls = [...this.corners, ...this.anchors];
   }
 
   static computeCorners(el: FlowBox): Point2D[] {
@@ -64,8 +71,7 @@ export abstract class FlowBox {
   setXY(point: Point2D) {
     this.x = point.x;
     this.y = point.y;
-    this.recomputeAnchors();
-    this.recomputeCorners();
+    this.recomputeAll();
   }
 
   getXY(): Point2D {
