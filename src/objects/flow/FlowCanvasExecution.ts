@@ -1,6 +1,7 @@
 import { evaluateCompositeCondition } from "../variables/dynamic-variable-tools.js";
-import { FlowCanvas } from "./FlowCanvas.js";
+import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
 import type { FlowNode } from "./FlowNode.js";
+import type { FlowSerializable } from "./FlowSerializable.js";
 
 export interface FlowNodeStatus {
   nodeId: string;
@@ -19,7 +20,17 @@ export interface FlowExecutionError {
   errorMessage: string;
 }
 
-export class FlowCanvasExecution extends FlowCanvas {
+export interface FlowCanvasExecutionSpec extends FlowCanvasSpec {
+  time: number;
+  currentNodeIds: FlowNodeStatus[];
+  model: any;
+  errors: FlowExecutionError[];
+}
+
+export class FlowCanvasExecution
+  extends FlowCanvas
+  implements FlowSerializable, FlowCanvasExecutionSpec
+{
   // Failed attempts allowed before a node is considered dead
   static MAX_TRIES = 3;
 
@@ -33,6 +44,17 @@ export class FlowCanvasExecution extends FlowCanvas {
 
   constructor(id?: string) {
     super(id);
+  }
+
+  override getJson(): FlowCanvasExecutionSpec {
+    const original = super.getJson();
+    return {
+      ...original,
+      time: this.time,
+      currentNodeIds: this.currentNodeIds,
+      model: this.model,
+      errors: this.errors,
+    };
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors
@@ -85,7 +107,10 @@ export class FlowCanvasExecution extends FlowCanvas {
         const node = this.getNode(status.nodeId)!;
         for (const arrowId of node.getArrowsOrigin()) {
           const arrow = this.getArrow(arrowId);
-          if (arrow && evaluateCompositeCondition(arrow.conditions, this.model)) {
+          if (
+            arrow &&
+            evaluateCompositeCondition(arrow.conditions, this.model)
+          ) {
             origins.add(arrow.originNodeId);
             destinations.add(arrow.destinationNodeId);
           }
@@ -107,7 +132,11 @@ export class FlowCanvasExecution extends FlowCanvas {
           status.executed = false;
           status.retryCounter = 0;
         } else {
-          this.currentNodeIds.push({ nodeId, executed: false, retryCounter: 0 });
+          this.currentNodeIds.push({
+            nodeId,
+            executed: false,
+            retryCounter: 0,
+          });
         }
       }
     } finally {
