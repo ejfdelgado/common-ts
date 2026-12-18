@@ -1,4 +1,5 @@
 import { IdGen } from "../IdGen.js";
+import type { FlowArrowSpec } from "./FlowArrow.js";
 import { FlowNodeBasic, type FlowNode, type FlowNodeSpec } from "./FlowNode.js";
 
 export abstract class FlowCanvas {
@@ -21,8 +22,20 @@ export abstract class FlowCanvas {
     return node;
   }
 
+  async removeNode(id: string) {
+
+  }
+
   registerNodeType(instance: FlowNode) {
     this.builders[instance.type] = instance;
+  }
+
+  async addArrow(spec: FlowArrowSpec) {
+    //
+  }
+
+  async removeArrow(id: string) {
+    //
   }
 }
 
