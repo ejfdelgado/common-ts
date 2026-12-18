@@ -3,7 +3,7 @@ import { FlowBox } from "./FlowBox.js";
 import type { FlowCanvas } from "./FlowCanvas.js";
 
 export interface FlowNodeSpec {
-  // system assigned
+  // provided or system assigned
   id?: string;
   // user defined name
   name?: string;
@@ -21,6 +21,8 @@ export abstract class FlowNode extends FlowBox {
   id: string;
   name: string;
   type: string;
+  arrowsOrigin: string[] = [];
+  arrowsDestination: string[] = [];
 
   constructor(spec: FlowNodeSpec, canvas: FlowCanvas) {
     super();
@@ -44,6 +46,42 @@ export abstract class FlowNode extends FlowBox {
   }
 
   abstract build(spec: FlowNodeSpec, canvas: FlowCanvas): Promise<FlowNode>;
+
+  addArrowAsOrigin(id: string) {
+    const index = this.arrowsOrigin.indexOf(id);
+    if (index < 0) {
+      this.arrowsOrigin.push(id);
+    }
+  }
+
+  removeArrowOrigin(id: string) {
+    const index = this.arrowsOrigin.indexOf(id);
+    if (index >= 0) {
+      this.arrowsOrigin.splice(index, 1);
+    }
+  }
+
+  getArrowsOrigin() {
+    return [...this.arrowsOrigin];
+  }
+
+  addArrowAsDestination(id: string) {
+    const index = this.arrowsDestination.indexOf(id);
+    if (index < 0) {
+      this.arrowsDestination.push(id);
+    }
+  }
+
+  removeArrowDestination(id: string) {
+    const index = this.arrowsDestination.indexOf(id);
+    if (index >= 0) {
+      this.arrowsDestination.splice(index, 1);
+    }
+  }
+
+  getArrowsDestination() {
+    return [...this.arrowsDestination];
+  }
 }
 
 export class FlowNodeBasic extends FlowNode {
