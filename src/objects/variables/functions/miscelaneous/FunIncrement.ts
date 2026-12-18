@@ -1,9 +1,9 @@
-import { FunctionExecutor, type FunctionType } from "../FunctionType";
+import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
 export class FunIncrement extends FunctionExecutor {
   async internalExecute(data: any): Promise<any> {
     return {
-      out: typeof data.in == "number" && !isNaN(data.in) ? data.i++ : 0,
+      out: typeof data.in == "number" && !isNaN(data.in) ? data.in + 1 : 0,
     };
   }
 

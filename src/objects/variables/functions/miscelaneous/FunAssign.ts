@@ -1,4 +1,4 @@
-import { FunctionExecutor, type FunctionType } from "../FunctionType";
+import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
 export class FunAssign extends FunctionExecutor {
   async internalExecute(data: any): Promise<any> {

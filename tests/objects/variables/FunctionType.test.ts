@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
 
 import {
-    FunAssign,
     FunctionExecutor,
     type FunConnectorType,
     type FunctionType,
 } from "../../../src/objects/variables/functions/FunctionType.js";
+import { FunAssign } from "../../../src/objects/variables/functions/miscelaneous/FunAssign.js";
 import type { DynamicVariableRef } from "../../../src/objects/variables/types/DynamicVariables.js";
 
 // Reference to a value at a path inside the model
