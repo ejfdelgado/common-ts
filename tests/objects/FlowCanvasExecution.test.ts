@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { describe, it, expect } from "vitest";
 
-import { FlowCanvasExecution } from "../../src/objects/flow/FlowCanvasExecution.js";
+import {
+  FlowCanvasExecution,
+  type FlowNodeStatus,
+} from "../../src/objects/flow/FlowCanvasExecution.js";
 import {
   FunctionExecutor,
   type FunctionType,
@@ -30,6 +33,55 @@ function nodeSpec(spec: any, id: string): any {
   return spec.nodes.find((node: any) => node.id == id);
 }
 
+function nodeStatus(
+  nodeId: string,
+  executed: boolean,
+  retryCounter: number,
+  nextExecution = 0,
+): FlowNodeStatus {
+  return { nodeId, executed, retryCounter, nextExecution };
+}
+
+// Sends its "value" input. The first `failures` calls fail, as a network
+// error would.
+class FunNotify extends FunctionExecutor {
+  sent: any[] = [];
+  private calls = 0;
+  private failures: number;
+
+  constructor(failures: number) {
+    super();
+    this.failures = failures;
+  }
+
+  async internalExecute(data: any): Promise<any> {
+    this.calls++;
+    if (this.calls <= this.failures) {
+      throw new Error("network down");
+    }
+    this.sent.push(data.value);
+    return {};
+  }
+
+  getFunctionSpec(): FunctionType {
+    return {
+      name: "notify",
+      inputs: [{ name: "value", source: { type: "CONS", constant: null, variable: "" } }],
+      outputs: [],
+    };
+  }
+}
+
+// "loop" increments the counter, then notifies it (instead of copying it to
+// lastCounter)
+function withNotify(spec: any) {
+  nodeSpec(spec, "loop").executions[1] = {
+    name: "notify",
+    inputs: [{ name: "value", source: { type: "VAR", variable: "counter", constant: null } }],
+    outputs: [],
+  };
+}
+
 // Always fails
 class FunFail extends FunctionExecutor {
   async internalExecute(): Promise<any> {
@@ -54,7 +106,7 @@ describe("FlowCanvasExecution flow001", () => {
 
     // Without saved run state, the run starts from the isStart node
     expect(canvas.currentNodeIds).toEqual([
-      { nodeId: "start", executed: false, retryCounter: 0 },
+      nodeStatus("start", false, 0),
     ]);
 
     // 1st: runs "start"; the arrow has no condition, so it moves to "second"
@@ -67,7 +119,7 @@ describe("FlowCanvasExecution flow001", () => {
     expect(ids).not.toContain("start");
     expect(
       canvas.currentNodeIds.find((status) => status.nodeId == "second"),
-    ).toEqual({ nodeId: "second", executed: true, retryCounter: 0 });
+    ).toEqual(nodeStatus("second", true, 0));
     expect(canvas.errors).toEqual([]);
   });
 });
@@ -80,7 +132,7 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
     const canvas = await loadFlow("flow002.json");
     expect(canvas.model).toEqual({ counter: 0 });
     expect(canvas.currentNodeIds).toEqual([
-      { nodeId: "loop", executed: false, retryCounter: 0 },
+      nodeStatus("loop", false, 0),
     ]);
 
     // Steps 1 and 2: the counter is below 3, so the self-arrow activates
@@ -90,7 +142,7 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
       await canvas.execute();
       expect(canvas.model).toEqual({ counter, lastCounter: counter });
       expect(canvas.currentNodeIds).toEqual([
-        { nodeId: "loop", executed: false, retryCounter: 0 },
+        nodeStatus("loop", false, 0),
       ]);
     }
 
@@ -98,13 +150,13 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
     await canvas.execute();
     expect(canvas.model).toEqual({ counter: 3, lastCounter: 3 });
     expect(canvas.currentNodeIds).toEqual([
-      { nodeId: "done", executed: false, retryCounter: 0 },
+      nodeStatus("done", false, 0),
     ]);
 
     // Step 4: "done" runs and stays, as it has no outgoing arrows
     await canvas.execute();
     const finalModel = { counter: 3, lastCounter: 3, finished: true };
-    const finalStatuses = [{ nodeId: "done", executed: true, retryCounter: 0 }];
+    const finalStatuses = [nodeStatus("done", true, 0)];
     expect(canvas.model).toEqual(finalModel);
     expect(canvas.currentNodeIds).toEqual(finalStatuses);
 
@@ -135,7 +187,7 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
     }
     expect(restored.model).toEqual({ counter: 3, lastCounter: 3, finished: true });
     expect(restored.currentNodeIds).toEqual([
-      { nodeId: "done", executed: true, retryCounter: 0 },
+      nodeStatus("done", true, 0),
     ]);
     expect(restored.errors).toEqual([]);
   });
@@ -151,7 +203,7 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
     }
     expect(canvas.model).toEqual({ counter: 3, lastCounter: 3 });
     expect(canvas.currentNodeIds).toEqual([
-      { nodeId: "done", executed: false, retryCounter: 0 },
+      nodeStatus("done", false, 0),
     ]);
     await canvas.execute();
     expect(canvas.model.finished).toBe(true);
@@ -175,7 +227,7 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
         await canvas.execute();
         // A failed node neither finishes nor follows its arrows
         expect(canvas.currentNodeIds).toEqual([
-          { nodeId: "loop", executed: false, retryCounter: i },
+          nodeStatus("loop", false, i),
         ]);
       }
       expect(canvas.isDead(canvas.currentNodeIds[0]!)).toBe(true);
@@ -188,4 +240,135 @@ describe("FlowCanvasExecution flow002 counter loop", () => {
       expect(canvas.model).toEqual({ counter: 0 });
     },
   );
+});
+
+// A retry continues from the function that failed, so the functions that
+// already succeeded don't run twice
+describe("FlowCanvasExecution flow002 retries", () => {
+  it("continues a failed try from the function that failed", async () => {
+    const canvas = await loadFlow("flow002.json", withNotify);
+    const notify = new FunNotify(1);
+    canvas.registerFunctionExecutor(notify);
+
+    // Step 1: increment succeeds, notify fails; the next try starts at notify
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 1 });
+    expect(notify.sent).toEqual([]);
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 1)]);
+    expect(canvas.errors.map((error) => error.errorMessage)).toEqual(["network down"]);
+
+    // Step 2: only notify runs, with the counter still at 1. The node
+    // finishes and the self-arrow activates it again from its first function.
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 1 });
+    expect(notify.sent).toEqual([1]);
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0, 0)]);
+
+    // Steps 3 and 4: the loop goes on normally and leaves at 3
+    await canvas.execute();
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 3 });
+    expect(notify.sent).toEqual([1, 2, 3]);
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("done", false, 0)]);
+
+    // Step 5: "done" runs
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 3, finished: true });
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("done", true, 0)]);
+    expect(canvas.errors).toHaveLength(1);
+  });
+
+  it("does not run again the functions that succeeded, even when the node dies", async () => {
+    const canvas = await loadFlow("flow002.json", withNotify);
+    const notify = new FunNotify(Infinity);
+    canvas.registerFunctionExecutor(notify);
+    const tries = FlowCanvasExecution.MAX_TRIES;
+
+    for (let i = 1; i <= tries; i++) {
+      await canvas.execute();
+      expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, i, 1)]);
+    }
+    expect(canvas.isDead(canvas.currentNodeIds[0]!)).toBe(true);
+    // Incremented once, by the first try
+    expect(canvas.model).toEqual({ counter: 1 });
+    expect(notify.sent).toEqual([]);
+  });
+
+  it("keeps the progress of a failed try when saved and loaded", async () => {
+    const canvas = await loadFlow("flow002.json", withNotify);
+    canvas.registerFunctionExecutor(new FunNotify(1));
+    await canvas.execute();
+
+    // Through JSON text, as it would be stored
+    const saved = JSON.parse(JSON.stringify(canvas.getJson()));
+    expect(saved.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 1)]);
+
+    const restored = new FlowCanvasExecution();
+    const notify = new FunNotify(0);
+    restored.registerFunctionExecutor(notify);
+    await restored.loadJson(saved);
+    expect(restored.currentNodeIds).toEqual([nodeStatus("loop", false, 1, 1)]);
+
+    // Continues at notify: the counter is not incremented again
+    await restored.execute();
+    expect(restored.model).toEqual({ counter: 1 });
+    expect(notify.sent).toEqual([1]);
+    expect(restored.currentNodeIds).toEqual([nodeStatus("loop", false, 0, 0)]);
+  });
+
+  it("starts a node from its first function when an arrow activates it again", async () => {
+    // "kick" already ran and its arrow, with no condition, points to "loop",
+    // which died at notify
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      withNotify(spec);
+      spec.nodes.push({ id: "kick", type: "" });
+      spec.arrows.push({
+        id: "kick-loop",
+        originNodeId: "kick",
+        originAnchor: "right",
+        destinationNodeId: "loop",
+        destinationAnchor: "left",
+      });
+      spec.currentNodeIds = [
+        nodeStatus("loop", false, FlowCanvasExecution.MAX_TRIES, 1),
+        nodeStatus("kick", true, 0),
+      ];
+    });
+    const notify = new FunNotify(0);
+    canvas.registerFunctionExecutor(notify);
+
+    // Step 1: the dead "loop" is skipped; the arrow from "kick" revives it
+    await canvas.execute();
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0, 0)]);
+    expect(canvas.model).toEqual({ counter: 0 });
+
+    // Step 2: "loop" runs from increment, not from notify
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 1 });
+    expect(notify.sent).toEqual([1]);
+  });
+
+  it("loads a saved status without nextExecution as 0", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.currentNodeIds = [{ nodeId: "loop", executed: false, retryCounter: 2 }];
+    });
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 2, 0)]);
+  });
+
+  it.each([
+    ["negative", -1],
+    ["not an integer", 0.5],
+    ["a string", "1"],
+    ["null", null],
+    // "loop" has 2 functions, so 2 is the highest valid value
+    ["past the end of the executions", 3],
+  ])("rejects a saved nextExecution that is %s", async (_label, nextExecution) => {
+    await expect(
+      loadFlow("flow002.json", (spec) => {
+        spec.currentNodeIds = [
+          { nodeId: "loop", executed: false, retryCounter: 0, nextExecution },
+        ];
+      }),
+    ).rejects.toThrow("Invalid status for node loop");
+  });
 });

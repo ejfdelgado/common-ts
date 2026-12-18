@@ -16,6 +16,12 @@ export interface FlowNodeStatus {
   // FlowCanvasExecution.MAX_TRIES the node is dead: it stays in
   // currentNodeIds but is ignored until an arrow activates it again.
   retryCounter: number;
+  // Index in the node's executions of the next function to run. After a
+  // failed try it points to the function that failed, so the next try
+  // continues from there instead of running again the ones that succeeded.
+  // Back to 0 when the node finishes or an arrow activates it. A saved status
+  // without it loads as 0.
+  nextExecution: number;
 }
 
 export interface FlowExecutionError {
@@ -116,37 +122,57 @@ export class FlowCanvasExecution
   }
 
   // Copies of the saved statuses. Throws if one points to a node that isn't
-  // on the canvas, appears twice, or has invalid fields.
+  // on the canvas, appears twice, or has invalid fields. nextExecution
+  // defaults to 0 and can't be past the end of the node's executions.
   private parseStatuses(list: FlowNodeStatus[]): FlowNodeStatus[] {
     if (!Array.isArray(list)) {
       throw new Error("currentNodeIds must be a list");
     }
     const seen = new Set<string>();
     return list.map((item) => {
-      const { nodeId, executed, retryCounter } = (item ??
-        {}) as Partial<FlowNodeStatus>;
-      if (typeof nodeId != "string" || !this.getNode(nodeId)) {
+      const {
+        nodeId,
+        executed,
+        retryCounter,
+        nextExecution = 0,
+      } = (item ?? {}) as Partial<FlowNodeStatus>;
+      const node = typeof nodeId == "string" ? this.getNode(nodeId) : undefined;
+      if (!node) {
         throw new Error(`Status for missing node ${nodeId}`);
       }
-      if (seen.has(nodeId)) {
-        throw new Error(`Duplicate status for node ${nodeId}`);
+      if (seen.has(node.id)) {
+        throw new Error(`Duplicate status for node ${node.id}`);
       }
       if (
         typeof executed != "boolean" ||
         !Number.isInteger(retryCounter) ||
-        retryCounter! < 0
+        retryCounter! < 0 ||
+        !Number.isInteger(nextExecution) ||
+        nextExecution < 0 ||
+        nextExecution > node.executions.length
       ) {
-        throw new Error(`Invalid status for node ${nodeId}`);
+        throw new Error(`Invalid status for node ${node.id}`);
       }
-      seen.add(nodeId);
-      return { nodeId, executed, retryCounter: retryCounter! };
+      seen.add(node.id);
+      return {
+        nodeId: node.id,
+        executed,
+        retryCounter: retryCounter!,
+        nextExecution,
+      };
     });
   }
 
   private startStatuses(): FlowNodeStatus[] {
     return this.nodes
       .filter((node) => node.isStart)
-      .map((node) => ({ nodeId: node.id, executed: false, retryCounter: 0 }));
+      .map((node) => FlowCanvasExecution.activeStatus(node.id));
+  }
+
+  // Status of a node that was just activated: it runs on the next step,
+  // from its first function
+  private static activeStatus(nodeId: string): FlowNodeStatus {
+    return { nodeId, executed: false, retryCounter: 0, nextExecution: 0 };
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors
@@ -214,19 +240,16 @@ export class FlowCanvasExecution
         (status) => !origins.has(status.nodeId),
       );
 
-      // 4. Activate the destinations; they run on the next step. This also
-      // revives dead nodes.
+      // 4. Activate the destinations; they run on the next step, from their
+      // first function. This also revives dead nodes, and restarts a node
+      // whose last try failed partway.
       for (const nodeId of destinations) {
-        const status = this.currentNodeIds.find((s) => s.nodeId == nodeId);
-        if (status) {
-          status.executed = false;
-          status.retryCounter = 0;
+        const index = this.currentNodeIds.findIndex((s) => s.nodeId == nodeId);
+        const status = FlowCanvasExecution.activeStatus(nodeId);
+        if (index >= 0) {
+          this.currentNodeIds[index] = status;
         } else {
-          this.currentNodeIds.push({
-            nodeId,
-            executed: false,
-            retryCounter: 0,
-          });
+          this.currentNodeIds.push(status);
         }
       }
     } finally {
@@ -237,9 +260,11 @@ export class FlowCanvasExecution
   // Never rejects, so Promise.all always waits for every node
   private async runNode(node: FlowNode, status: FlowNodeStatus) {
     try {
-      await this.executeNode(node);
+      await this.executeNode(node, status);
       status.executed = true;
+      status.nextExecution = 0;
     } catch (error) {
+      // status.nextExecution stays at the function that failed
       status.retryCounter++;
       this.errors.push({
         timestamp: Date.now(),
@@ -249,16 +274,25 @@ export class FlowCanvasExecution
     }
   }
 
-  // Runs the functions of the node one after the other, so each one sees what
-  // the previous ones wrote in the model. Throws on the first function that
-  // fails or has no registered executor; runNode records it as a failed try.
-  private async executeNode(node: FlowNode): Promise<void> {
-    for (const element of node.executions) {
+  // Runs the functions of the node one after the other, starting at
+  // status.nextExecution, so each one sees what the previous ones wrote in
+  // the model and a retry doesn't run again the ones that already succeeded.
+  // status.nextExecution moves past each function that succeeds. Throws on
+  // the first function that fails or has no registered executor; runNode
+  // records it as a failed try.
+  private async executeNode(
+    node: FlowNode,
+    status: FlowNodeStatus,
+  ): Promise<void> {
+    const executions = node.executions;
+    for (let i = status.nextExecution; i < executions.length; i++) {
+      const element = executions[i]!;
       const executor = this.getFunctionExecutor(element.name);
       if (!executor) {
         throw new Error(`No executor with name ${element.name}`);
       }
       await executor.execute(element, this.model);
+      status.nextExecution = i + 1;
     }
   }
 
