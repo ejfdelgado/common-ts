@@ -40,7 +40,49 @@ const ANCHOR_NORMALS: Record<FlowAnchorSide, Point2D> = {
   bottom: { x: 0, y: 1 },
 };
 
+// The 8 resize handles, in the same order as FlowBox.controls:
+// 4 corners clockwise from the upper left, then the 4 side midpoints.
+export type FlowControlId =
+  | "top-left"
+  | "top-right"
+  | "bottom-right"
+  | "bottom-left"
+  | "left"
+  | "top"
+  | "right"
+  | "bottom";
+
+export const FLOW_CONTROL_IDS: FlowControlId[] = [
+  "top-left",
+  "top-right",
+  "bottom-right",
+  "bottom-left",
+  "left",
+  "top",
+  "right",
+  "bottom",
+];
+
+// Which box edges each handle moves. null = that axis is not affected.
+const CONTROL_EDGES: Record<
+  FlowControlId,
+  { horizontal: "left" | "right" | null; vertical: "top" | "bottom" | null }
+> = {
+  "top-left": { horizontal: "left", vertical: "top" },
+  "top-right": { horizontal: "right", vertical: "top" },
+  "bottom-right": { horizontal: "right", vertical: "bottom" },
+  "bottom-left": { horizontal: "left", vertical: "bottom" },
+  left: { horizontal: "left", vertical: null },
+  top: { horizontal: null, vertical: "top" },
+  right: { horizontal: "right", vertical: null },
+  bottom: { horizontal: null, vertical: "bottom" },
+};
+
 export abstract class FlowBox {
+  // Smallest allowed size; subclasses may override these statics
+  static MIN_WIDTH = 80;
+  static MIN_HEIGHT = 40;
+
   // Upper Left Corner
   x: number = 0;
   y: number = 0;
@@ -105,7 +147,67 @@ export abstract class FlowBox {
   recomputeAll() {
     this.recomputeAnchors();
     this.recomputeCorners();
+    // Order must match FLOW_CONTROL_IDS
     this.controls = [...this.corners, ...this.anchors];
+  }
+
+  getMinSize(): { width: number; height: number } {
+    const cls = this.constructor as typeof FlowBox;
+    return { width: cls.MIN_WIDTH, height: cls.MIN_HEIGHT };
+  }
+
+  // Move one of the 8 resize handles to `point` (absolute canvas coordinates).
+  // `control` is a FlowControlId or its index in `controls`.
+  // The opposite edge stays fixed. Side handles only use the coordinate of
+  // their own axis. If an axis would end up below MIN_WIDTH / MIN_HEIGHT,
+  // that axis is left unchanged (a corner handle can still resize the other
+  // axis). Returns true if the box changed.
+  dragControl(control: FlowControlId | number, point: Point2D): boolean {
+    const id =
+      typeof control == "number" ? FLOW_CONTROL_IDS[control] : control;
+    if (!id) {
+      return false;
+    }
+    const { horizontal, vertical } = CONTROL_EDGES[id];
+    const min = this.getMinSize();
+    let changed = false;
+
+    if (horizontal == "left") {
+      const right = this.x + this.width;
+      const width = right - point.x;
+      if (width >= min.width) {
+        this.x = point.x;
+        this.width = width;
+        changed = true;
+      }
+    } else if (horizontal == "right") {
+      const width = point.x - this.x;
+      if (width >= min.width) {
+        this.width = width;
+        changed = true;
+      }
+    }
+
+    if (vertical == "top") {
+      const bottom = this.y + this.height;
+      const height = bottom - point.y;
+      if (height >= min.height) {
+        this.y = point.y;
+        this.height = height;
+        changed = true;
+      }
+    } else if (vertical == "bottom") {
+      const height = point.y - this.y;
+      if (height >= min.height) {
+        this.height = height;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.recomputeAll();
+    }
+    return changed;
   }
 
   static computeCorners(el: FlowBox): Point2D[] {
@@ -135,11 +237,16 @@ export abstract class FlowBox {
     });
   }
 
-  // For resizing purposes
-  setSize(width: number, height: number) {
+  // For resizing purposes. Skipped (returns false) if below the minimum size.
+  setSize(width: number, height: number): boolean {
+    const min = this.getMinSize();
+    if (width < min.width || height < min.height) {
+      return false;
+    }
     this.width = width;
     this.height = height;
     this.recomputeAll();
+    return true;
   }
 
   // For dragging purposes
