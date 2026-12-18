@@ -15,6 +15,7 @@ export interface FlowNodeSpec {
   // Dimensions
   width?: number;
   height?: number;
+  isStart?: boolean;
 }
 
 export abstract class FlowNode extends FlowBox {
@@ -23,6 +24,7 @@ export abstract class FlowNode extends FlowBox {
   type: string;
   arrowsOrigin: string[] = [];
   arrowsDestination: string[] = [];
+  isStart: boolean = false;
 
   constructor(spec: FlowNodeSpec, canvas: FlowCanvas) {
     super();
@@ -41,6 +43,9 @@ export abstract class FlowNode extends FlowBox {
     }
     if (typeof spec.height == "number") {
       this.height = spec.height;
+    }
+    if (!!spec.isStart) {
+      this.isStart = true;
     }
     this.recomputeAll();
   }

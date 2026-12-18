@@ -1,26 +1,26 @@
 import { IdGen } from "../IdGen.js";
 import type { CompositeConditionDataType } from "../variables/types/DynamicVariables.js";
-import type { FlowControlId } from "./FlowBox.js";
+import type { FlowAnchorSide } from "./FlowBox.js";
 
 export interface FlowArrowSpec {
   // provided or system assigned
   id?: string;
-  // Conditions
-  conditions: CompositeConditionDataType;
+  // Conditions; defaults to an empty, non-negated GROUP
+  conditions?: CompositeConditionDataType;
   // Origin node
   originNodeId: string;
-  originNodeAnchor: FlowControlId;
+  originAnchor: FlowAnchorSide;
   // Destination node
   destinationNodeId: string;
-  destinationAnchor: FlowControlId;
+  destinationAnchor: FlowAnchorSide;
 }
 
 export abstract class FlowArrow {
   id: string;
   originNodeId: string;
-  originNodeAnchor: FlowControlId;
+  originAnchor: FlowAnchorSide;
   destinationNodeId: string;
-  destinationAnchor: FlowControlId;
+  destinationAnchor: FlowAnchorSide;
   conditions: CompositeConditionDataType = {
     kind: "GROUP",
     negated: false,
@@ -30,7 +30,7 @@ export abstract class FlowArrow {
   constructor(spec: FlowArrowSpec) {
     this.id = spec.id ?? IdGen.uuid();
     this.originNodeId = spec.originNodeId;
-    this.originNodeAnchor = spec.originNodeAnchor;
+    this.originAnchor = spec.originAnchor;
     this.destinationNodeId = spec.destinationNodeId;
     this.destinationAnchor = spec.destinationAnchor;
     if (spec.conditions) {

@@ -4,6 +4,7 @@ import {
   type FlowArrow,
   type FlowArrowSpec,
 } from "./FlowArrow.js";
+import { FLOW_ANCHOR_SIDES } from "./FlowBox.js";
 import { FlowNodeBasic, type FlowNode, type FlowNodeSpec } from "./FlowNode.js";
 
 export abstract class FlowCanvas {
@@ -68,7 +69,8 @@ export abstract class FlowCanvas {
   }
 
   // Creates the arrow and registers it on both ends.
-  // Throws if either node is missing or the arrow id is already used.
+  // Throws if either node is missing, an anchor is not a valid side, or the
+  // arrow id is already used.
   async addArrow(spec: FlowArrowSpec): Promise<FlowArrow> {
     const origin = this.getNode(spec.originNodeId);
     if (!origin) {
@@ -77,6 +79,13 @@ export abstract class FlowCanvas {
     const destination = this.getNode(spec.destinationNodeId);
     if (!destination) {
       throw new Error(`No destination node ${spec.destinationNodeId}`);
+    }
+    // Specs loaded from JSON bypass the type check, so validate at runtime
+    if (!FLOW_ANCHOR_SIDES.includes(spec.originAnchor)) {
+      throw new Error(`Invalid origin anchor ${spec.originAnchor}`);
+    }
+    if (!FLOW_ANCHOR_SIDES.includes(spec.destinationAnchor)) {
+      throw new Error(`Invalid destination anchor ${spec.destinationAnchor}`);
     }
     if (spec.id !== undefined && this.getArrow(spec.id)) {
       throw new Error(`Arrow ${spec.id} already exists`);
