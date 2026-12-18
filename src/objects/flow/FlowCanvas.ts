@@ -8,7 +8,13 @@ import { FLOW_ANCHOR_SIDES } from "./FlowBox.js";
 import { FlowNodeBasic, type FlowNode, type FlowNodeSpec } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
 
-export abstract class FlowCanvas implements FlowSerializable {
+export interface FlowCanvasSpec {
+  id: string;
+  nodes: FlowNodeSpec[];
+  arrows: FlowArrowSpec[];
+}
+
+export abstract class FlowCanvas implements FlowSerializable, FlowCanvasSpec {
   id: string;
   nodes: FlowNode[] = [];
   arrows: FlowArrow[] = [];
@@ -116,7 +122,7 @@ export abstract class FlowCanvas implements FlowSerializable {
     return this.arrows.find((arrow) => arrow.id == id);
   }
 
-  getJson(): any {
+  getJson(): FlowCanvasSpec {
     return {
       id: this.id,
       nodes: this.nodes.map((el) => el.getJson()),
