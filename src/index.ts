@@ -9,6 +9,8 @@ export * from "./objects/MyTuples.js";
 export * from "./objects/types.js";
 export * from "./objects/MyUtilities.js";
 export * from "./objects/MyThrottle.js";
+export * from "./objects/flow/FlowBox.js";
+export * from "./objects/flow/FlowCanvas.js";
 export * from "./objects/flow/FlowNode.js";
 export * from "./objects/flow/FlowArrow.js";
 export * from "./objects/variables/dynamic-variable-tools.js";

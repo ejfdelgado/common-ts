@@ -1,10 +1,15 @@
 import { IdGen } from "../IdGen.js";
-import type { FlowArrowSpec } from "./FlowArrow.js";
+import {
+  FlowArrowBasic,
+  type FlowArrow,
+  type FlowArrowSpec,
+} from "./FlowArrow.js";
 import { FlowNodeBasic, type FlowNode, type FlowNodeSpec } from "./FlowNode.js";
 
 export abstract class FlowCanvas {
   id: string;
   nodes: FlowNode[] = [];
+  arrows: FlowArrow[] = [];
   builders: { [key: string]: FlowNode } = {};
 
   constructor(id?: string) {
@@ -17,25 +22,88 @@ export abstract class FlowCanvas {
     if (!builder) {
       throw new Error(`No node builder for ${spec.type}`);
     }
+    if (spec.id !== undefined && this.getNode(spec.id)) {
+      throw new Error(`Node ${spec.id} already exists`);
+    }
     const node = await builder.build(spec, this);
+    // A custom builder may assign its own id, so check the built node too
+    if (this.getNode(node.id)) {
+      throw new Error(`Node ${node.id} already exists`);
+    }
     this.nodes.push(node);
     return node;
   }
 
-  async removeNode(id: string) {
+  // Removes the node and every arrow going in or out of it, so no arrow is
+  // left pointing at a missing node. Returns the removed node, or null if
+  // no node has that id.
+  async removeNode(id: string): Promise<FlowNode | null> {
+    const index = this.nodes.findIndex((node) => node.id == id);
+    if (index < 0) {
+      return null;
+    }
+    const node = this.nodes[index]!;
+    const arrowIds = new Set([
+      ...node.getArrowsOrigin(),
+      ...node.getArrowsDestination(),
+    ]);
+    for (const arrowId of arrowIds) {
+      await this.removeArrow(arrowId);
+    }
+    this.nodes.splice(index, 1);
+    return node;
+  }
 
+  getNode(id: string): FlowNode | undefined {
+    return this.nodes.find((node) => node.id == id);
   }
 
   registerNodeType(instance: FlowNode) {
     this.builders[instance.type] = instance;
   }
 
-  async addArrow(spec: FlowArrowSpec) {
-    //
+  // Override to create a custom FlowArrow subclass
+  protected buildArrow(spec: FlowArrowSpec): FlowArrow {
+    return new FlowArrowBasic(spec);
   }
 
-  async removeArrow(id: string) {
-    //
+  // Creates the arrow and registers it on both ends.
+  // Throws if either node is missing or the arrow id is already used.
+  async addArrow(spec: FlowArrowSpec): Promise<FlowArrow> {
+    const origin = this.getNode(spec.originNodeId);
+    if (!origin) {
+      throw new Error(`No origin node ${spec.originNodeId}`);
+    }
+    const destination = this.getNode(spec.destinationNodeId);
+    if (!destination) {
+      throw new Error(`No destination node ${spec.destinationNodeId}`);
+    }
+    if (spec.id !== undefined && this.getArrow(spec.id)) {
+      throw new Error(`Arrow ${spec.id} already exists`);
+    }
+    const arrow = this.buildArrow(spec);
+    this.arrows.push(arrow);
+    origin.addArrowAsOrigin(arrow.id);
+    destination.addArrowAsDestination(arrow.id);
+    return arrow;
+  }
+
+  // Removes the arrow and unregisters it from both ends.
+  // Returns the removed arrow, or null if no arrow has that id.
+  async removeArrow(id: string): Promise<FlowArrow | null> {
+    const index = this.arrows.findIndex((arrow) => arrow.id == id);
+    if (index < 0) {
+      return null;
+    }
+    const arrow = this.arrows[index]!;
+    this.arrows.splice(index, 1);
+    this.getNode(arrow.originNodeId)?.removeArrowOrigin(arrow.id);
+    this.getNode(arrow.destinationNodeId)?.removeArrowDestination(arrow.id);
+    return arrow;
+  }
+
+  getArrow(id: string): FlowArrow | undefined {
+    return this.arrows.find((arrow) => arrow.id == id);
   }
 }
 
