@@ -40,6 +40,7 @@ export abstract class FlowNode extends FlowBox {
     if (typeof spec.height == "number") {
       this.height = spec.height;
     }
+    this.recomputeAll();
   }
 
   abstract build(spec: FlowNodeSpec, canvas: FlowCanvas): Promise<FlowNode>;
