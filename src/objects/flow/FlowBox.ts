@@ -59,4 +59,19 @@ export abstract class FlowBox {
       { x: center.x, y: center.y + halfHeight },
     ];
   }
+
+  // For dragging purposes
+  setXY(point: Point2D) {
+    this.x = point.x;
+    this.y = point.y;
+    this.recomputeAnchors();
+    this.recomputeCorners();
+  }
+
+  getXY(): Point2D {
+    return {
+      x: this.x,
+      y: this.y,
+    };
+  }
 }
