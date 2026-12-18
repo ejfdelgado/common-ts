@@ -1,0 +1,34 @@
+{
+  "id": "flow001",
+  "nodes": [
+    {
+      "id": "start",
+      "name": "Start",
+      "type": "",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 100,
+      "isStart": true
+    },
+    {
+      "id": "second",
+      "name": "Second",
+      "type": "",
+      "x": 400,
+      "y": 0,
+      "width": 200,
+      "height": 100,
+      "isStart": false
+    }
+  ],
+  "arrows": [
+    {
+      "id": "start-second",
+      "originNodeId": "start",
+      "originAnchor": "right",
+      "destinationNodeId": "second",
+      "destinationAnchor": "left"
+    }
+  ]
+}

@@ -27,6 +27,11 @@ export interface FlowCanvasExecutionSpec extends FlowCanvasSpec {
   errors: FlowExecutionError[];
 }
 
+// What loadJson accepts: the run state is optional, so a plain FlowCanvasSpec
+// (a flow that never ran) loads too
+export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
+  Partial<Omit<FlowCanvasExecutionSpec, keyof FlowCanvasSpec>>;
+
 export class FlowCanvasExecution
   extends FlowCanvas
   implements FlowSerializable, FlowCanvasExecutionSpec
@@ -46,24 +51,95 @@ export class FlowCanvasExecution
     super(id);
   }
 
+  // Copies the run state, so the snapshot doesn't change as execute() runs.
+  // The model must be plain data (no functions or class instances).
   override getJson(): FlowCanvasExecutionSpec {
     const original = super.getJson();
     return {
       ...original,
       time: this.time,
+      currentNodeIds: structuredClone(this.currentNodeIds),
+      model: structuredClone(this.model),
+      errors: structuredClone(this.errors),
+    };
+  }
+
+  // Replaces the canvas and its run state. Node types must already be
+  // registered. A spec without currentNodeIds starts from the isStart nodes,
+  // as after reset(); missing time, model and errors get their defaults.
+  // If the canvas fails to load or a status is invalid, everything is
+  // restored as it was and the error is rethrown. It can't be called while
+  // execute() runs, and execute() calls made while it loads are skipped.
+  override async loadJson(spec: FlowCanvasExecutionLoadSpec): Promise<void> {
+    if (this.running) {
+      throw new Error("Cannot load while execute() is running");
+    }
+    const previous = {
+      id: this.id,
+      nodes: this.nodes,
+      arrows: this.arrows,
+      time: this.time,
       currentNodeIds: this.currentNodeIds,
       model: this.model,
       errors: this.errors,
     };
+    this.running = true;
+    try {
+      await super.loadJson(spec);
+      this.currentNodeIds =
+        spec.currentNodeIds === undefined
+          ? this.startStatuses()
+          : this.parseStatuses(spec.currentNodeIds);
+      this.time = typeof spec.time == "number" ? spec.time : 0;
+      this.model = structuredClone(spec.model ?? {});
+      this.errors = structuredClone(spec.errors ?? []);
+    } catch (error) {
+      Object.assign(this, previous);
+      throw error;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  // Copies of the saved statuses. Throws if one points to a node that isn't
+  // on the canvas, appears twice, or has invalid fields.
+  private parseStatuses(list: FlowNodeStatus[]): FlowNodeStatus[] {
+    if (!Array.isArray(list)) {
+      throw new Error("currentNodeIds must be a list");
+    }
+    const seen = new Set<string>();
+    return list.map((item) => {
+      const { nodeId, executed, retryCounter } = (item ??
+        {}) as Partial<FlowNodeStatus>;
+      if (typeof nodeId != "string" || !this.getNode(nodeId)) {
+        throw new Error(`Status for missing node ${nodeId}`);
+      }
+      if (seen.has(nodeId)) {
+        throw new Error(`Duplicate status for node ${nodeId}`);
+      }
+      if (
+        typeof executed != "boolean" ||
+        !Number.isInteger(retryCounter) ||
+        retryCounter! < 0
+      ) {
+        throw new Error(`Invalid status for node ${nodeId}`);
+      }
+      seen.add(nodeId);
+      return { nodeId, executed, retryCounter: retryCounter! };
+    });
+  }
+
+  private startStatuses(): FlowNodeStatus[] {
+    return this.nodes
+      .filter((node) => node.isStart)
+      .map((node) => ({ nodeId: node.id, executed: false, retryCounter: 0 }));
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors
   async reset() {
     this.time = 0;
     this.errors = [];
-    this.currentNodeIds = this.nodes
-      .filter((node) => node.isStart)
-      .map((node) => ({ nodeId: node.id, executed: false, retryCounter: 0 }));
+    this.currentNodeIds = this.startStatuses();
   }
 
   isDead(status: FlowNodeStatus): boolean {
