@@ -1,5 +1,8 @@
 import type { DynamicVariableRef } from "../types/DynamicVariables.js";
-import { resolveDynamicVariable } from "../dynamic-variable-tools.js";
+import {
+  resolveDynamicVariable,
+  resolveDynamicVariableAsync,
+} from "../dynamic-variable-tools.js";
 import { SimpleObj } from "../../SimpleObj.js";
 
 // What a connector holds, named as the comparable families: "list" is an
@@ -46,6 +49,10 @@ export interface FunctionType {
   outputs: FunConnectorType[];
 }
 
+// Finds the executor registered with a name, to run the functions used as
+// values (type FUN)
+export type FunctionLookup = (name: string) => FunctionExecutor | undefined;
+
 // null and undefined are no value
 export function hasValue(value: any): boolean {
   return value !== undefined && value !== null;
@@ -73,10 +80,14 @@ export abstract class FunctionExecutor {
 
   abstract getFunctionSpec(): FunctionType;
 
-  async execute(spec: FunctionType, model: any): Promise<void> {
-    const inputModel = FunctionExecutor.buildInputModel(spec, model);
-    this.prepareInputs(inputModel);
-    const response = await this.internalExecute(inputModel);
+  // Runs the function and writes its outputs in the model. findFunction is
+  // only needed when an input is a FUN.
+  async execute(
+    spec: FunctionType,
+    model: any,
+    findFunction?: FunctionLookup,
+  ): Promise<void> {
+    const response = await this.run(spec, model, findFunction);
     spec.outputs.forEach((detail) => {
       const { name, source } = detail;
       // Only a VAR with a path can receive a value, a CONS output is ignored
@@ -87,6 +98,48 @@ export abstract class FunctionExecutor {
       // Missing parents of the path are created
       SimpleObj.recreate(model, source.variable, value);
     });
+  }
+
+  // Runs the function as a value: returns its first output, and writes nothing
+  // in the model. It is the first one of spec.outputs, or of
+  // getFunctionSpec() when spec has none. Throws if the function has no
+  // outputs.
+  async evaluate(
+    spec: FunctionType,
+    model: any,
+    findFunction?: FunctionLookup,
+  ): Promise<any> {
+    const output = this.valueOutput(spec);
+    if (output === undefined) {
+      throw new Error(`${spec.name} has no outputs, so it can't be used as a value`);
+    }
+    const response = await this.run(spec, model, findFunction);
+    return response?.[output];
+  }
+
+  // Name of the output evaluate() returns, undefined if there is none
+  valueOutput(spec: FunctionType): string | undefined {
+    return (spec.outputs?.[0] ?? this.getFunctionSpec().outputs[0])?.name;
+  }
+
+  // The FUN inputs are run first, in order, and passed on as constants
+  private async run(
+    spec: FunctionType,
+    model: any,
+    findFunction?: FunctionLookup,
+  ): Promise<any> {
+    const inputs: FunConnectorType[] = [];
+    for (const input of spec.inputs) {
+      if (input.source?.type !== "FUN") {
+        inputs.push(input);
+        continue;
+      }
+      const constant = await resolveDynamicVariableAsync(input.source, model, findFunction);
+      inputs.push({ ...input, source: { type: "CONS", constant, variable: "" } });
+    }
+    const inputModel = FunctionExecutor.buildInputModel({ ...spec, inputs }, model);
+    this.prepareInputs(inputModel);
+    return this.internalExecute(inputModel);
   }
 
   // Applies the contract of the inputs of getFunctionSpec(), so
@@ -115,6 +168,7 @@ export abstract class FunctionExecutor {
     }
   }
 
+  // Synchronous, so a FUN connector gives undefined: run() resolves them before
   static buildInputModel(spec: FunctionType, model: any) {
     return FunctionExecutor.buildModelFromConnectors(spec.inputs, model);
   }

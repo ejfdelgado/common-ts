@@ -2,8 +2,12 @@ import {
   hasValue,
   matchesValueType,
   valueTypeOf,
+  type FunctionType,
 } from "../variables/functions/FunctionType.js";
-import type { DynamicVariableRef } from "../variables/types/DynamicVariables.js";
+import type {
+  CompositeConditionDataType,
+  DynamicVariableRef,
+} from "../variables/types/DynamicVariables.js";
 import type { FlowCanvasExecution } from "./FlowCanvasExecution.js";
 import type { FlowNode } from "./FlowNode.js";
 
@@ -19,7 +23,8 @@ export type FlowValidationCode =
   // warning: the node is not an end node and has no onSuccess arrows, so a
   // run that reaches it gets stuck
   | "deadEnd"
-  // error: no registered function has the name of a node's execution
+  // error: no registered function has the name of a node's execution, or of a
+  // function used as a value (FUN) in an input or in an arrow's conditions
   | "unknownFunction"
   // error: the function has no input or output with that name
   | "unknownInput"
@@ -28,17 +33,22 @@ export type FlowValidationCode =
   // a constant null, or a variable without path
   | "missingInput"
   // error: a constant input doesn't match the valueType of the input.
-  // Variables are only checked when the function runs.
-  | "invalidInputType";
+  // Variables and functions are only checked when the function runs.
+  | "invalidInputType"
+  // error: a function used as a value (FUN) has no outputs to take it from
+  | "noOutput";
 
 export interface FlowValidationProblem {
   severity: FlowValidationSeverity;
   code: FlowValidationCode;
   message: string;
+  // The node, or the arrow, that has the problem
   nodeId?: string;
+  arrowId?: string;
   // Position of the function in the node's executions
   executionIndex?: number;
-  // Name of the input or output
+  // Name of the input or output. When an input is a function, a problem of
+  // that function names its own input or output; the message tells where it is.
   connector?: string;
 }
 
@@ -51,18 +61,72 @@ const SEVERITY: { [code in FlowValidationCode]: FlowValidationSeverity } = {
   unknownOutput: "error",
   missingInput: "error",
   invalidInputType: "error",
+  noOutput: "error",
 };
 
+type ProblemPlace = Omit<FlowValidationProblem, "severity" | "code" | "message">;
+
 // The problems of the flow on the canvas, before running it: first the ones
-// of the whole flow, then the ones of each node, in the order of the nodes
+// of the whole flow, then the ones of each node, in the order of the nodes,
+// and then the ones of each arrow, in the order of the arrows
 export function validateFlow(canvas: FlowCanvasExecution): FlowValidationProblem[] {
   const problems: FlowValidationProblem[] = [];
   const add = (
     code: FlowValidationCode,
     message: string,
-    at: Omit<FlowValidationProblem, "severity" | "code" | "message"> = {},
+    at: ProblemPlace = {},
   ) => {
     problems.push({ severity: SEVERITY[code], code, message, ...at });
+  };
+
+  // Checks a function and the functions in its inputs. where starts the
+  // messages. asValue: it is used as a value, so it needs an output.
+  const checkFunction = (
+    func: FunctionType | undefined,
+    where: string,
+    place: ProblemPlace,
+    asValue: boolean,
+  ) => {
+    const name = func?.name;
+    const executor = typeof name == "string" ? canvas.getFunctionExecutor(name) : undefined;
+    if (!func || !executor) {
+      add("unknownFunction", `${where}: no function is registered with the name ${name}`, place);
+      return;
+    }
+    const spec = executor.getFunctionSpec();
+    const wiredInputs = func.inputs ?? [];
+    const wiredOutputs = func.outputs ?? [];
+    const at = (connector: string) => ({ ...place, connector });
+
+    if (asValue && executor.valueOutput(func) === undefined) {
+      add("noOutput", `${where} (${name}): it has no outputs, so it can't be used as a value`, place);
+    }
+    for (const wired of wiredInputs) {
+      if (!spec.inputs.some((input) => input.name == wired?.name)) {
+        add("unknownInput", `${where} (${name}): unknown input ${wired?.name}`, at(wired?.name));
+      }
+    }
+    for (const wired of wiredOutputs) {
+      if (!spec.outputs.some((output) => output.name == wired?.name)) {
+        add("unknownOutput", `${where} (${name}): unknown output ${wired?.name}`, at(wired?.name));
+      }
+    }
+    for (const input of spec.inputs) {
+      const source = wiredInputs.find((wired) => wired?.name == input.name)?.source;
+      if (source?.type == "FUN") {
+        checkFunction(source.func, `${where} (${name}), input ${input.name}`, at(input.name), true);
+      } else if (!isWired(source)) {
+        if (input.required && !hasValue(input.defaultValue)) {
+          add("missingInput", `${where} (${name}): the input ${input.name} needs a value`, at(input.name));
+        }
+      } else if (source!.type == "CONS" && !matchesValueType(input.valueType, source!.constant)) {
+        add(
+          "invalidInputType",
+          `${where} (${name}): the input ${input.name} must be ${input.valueType}, got ${valueTypeOf(source!.constant)}`,
+          at(input.name),
+        );
+      }
+    }
   };
 
   const starts = canvas.nodes.filter((node) => node.isStart);
@@ -86,51 +150,30 @@ export function validateFlow(canvas: FlowCanvasExecution): FlowValidationProblem
     }
     (node.executions ?? []).forEach((execution, executionIndex) => {
       const where = `Node ${nodeId}, function ${executionIndex + 1}`;
-      const name = execution?.name;
-      const executor = typeof name == "string" ? canvas.getFunctionExecutor(name) : undefined;
-      if (!executor) {
-        add("unknownFunction", `${where}: no function is registered with the name ${name}`, {
-          nodeId,
-          executionIndex,
-        });
-        return;
-      }
-      const spec = executor.getFunctionSpec();
-      const wiredInputs = execution.inputs ?? [];
-      const wiredOutputs = execution.outputs ?? [];
-      const at = (connector: string) => ({ nodeId, executionIndex, connector });
-
-      for (const wired of wiredInputs) {
-        if (!spec.inputs.some((input) => input.name == wired?.name)) {
-          add("unknownInput", `${where} (${name}): unknown input ${wired?.name}`, at(wired?.name));
-        }
-      }
-      for (const wired of wiredOutputs) {
-        if (!spec.outputs.some((output) => output.name == wired?.name)) {
-          add("unknownOutput", `${where} (${name}): unknown output ${wired?.name}`, at(wired?.name));
-        }
-      }
-      for (const input of spec.inputs) {
-        const source = wiredInputs.find((wired) => wired?.name == input.name)?.source;
-        if (!isWired(source)) {
-          if (input.required && !hasValue(input.defaultValue)) {
-            add("missingInput", `${where} (${name}): the input ${input.name} needs a value`, at(input.name));
-          }
-        } else if (source!.type == "CONS" && !matchesValueType(input.valueType, source!.constant)) {
-          add(
-            "invalidInputType",
-            `${where} (${name}): the input ${input.name} must be ${input.valueType}, got ${valueTypeOf(source!.constant)}`,
-            at(input.name),
-          );
-        }
-      }
+      checkFunction(execution, where, { nodeId, executionIndex }, false);
     });
+  }
+
+  for (const arrow of canvas.arrows) {
+    for (const ref of conditionRefs(arrow.conditions)) {
+      if (ref?.type == "FUN") {
+        checkFunction(ref.func, `Arrow ${arrow.id}`, { arrowId: arrow.id }, true);
+      }
+    }
   }
   return problems;
 }
 
-// A source gives a value: a constant other than null, or a variable with a
-// path (whose value is only known when the function runs)
+// Both sides of every comparison of the conditions
+function conditionRefs(node: CompositeConditionDataType | undefined): DynamicVariableRef[] {
+  if (node?.kind == "GROUP") {
+    return (node.list ?? []).flatMap(conditionRefs);
+  }
+  return node?.kind == "LEAF" ? [node.a, node.b] : [];
+}
+
+// A source that is not a FUN gives a value: a constant other than null, or a
+// variable with a path (whose value is only known when the function runs)
 function isWired(source: DynamicVariableRef | undefined): boolean {
   if (!source) {
     return false;

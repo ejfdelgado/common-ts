@@ -1,16 +1,21 @@
+import type { FunctionType } from "../functions/FunctionType.js";
 import type { SelectOptionString } from "./SelectOptionTypes.js";
 
 export const VARIABLE_TYPE: SelectOptionString[] = [
   { label: "Constant", value: "CONS" },
   { label: "Variable", value: "VAR" },
+  { label: "Function", value: "FUN" },
 ];
 
-export type DynamicVariableType = "VAR" | "CONS";
+export type DynamicVariableType = "VAR" | "CONS" | "FUN";
 
 export interface DynamicVariableRef {
   type: DynamicVariableType;
   constant: any;
   variable: string;
+  // FUN only: the function to run. The value is its first output (see
+  // FunctionExecutor.evaluate). Its inputs can be functions too.
+  func?: FunctionType;
 }
 
 export const NEGATION_TYPE: SelectOptionString[] = [

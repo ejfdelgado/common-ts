@@ -1,7 +1,10 @@
-import { evaluateCompositeCondition } from "../variables/dynamic-variable-tools.js";
-import type { FunctionExecutor } from "../variables/functions/FunctionType.js";
+import { evaluateCompositeConditionAsync } from "../variables/dynamic-variable-tools.js";
+import type {
+  FunctionExecutor,
+  FunctionLookup,
+} from "../variables/functions/FunctionType.js";
 import { SimpleObj } from "../SimpleObj.js";
-import type { FlowArrowKind } from "./FlowArrow.js";
+import type { FlowArrow, FlowArrowKind } from "./FlowArrow.js";
 import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
 import {
   coreDomain,
@@ -91,6 +94,17 @@ export interface FlowEngineEvents {
     originNodeId: string;
     destinationNodeId: string;
   };
+  // A function in the conditions of an arrow failed or isn't registered, so
+  // the arrow was not taken. Its origin keeps waiting and the arrow is
+  // evaluated again on the next step, so this can repeat on every step. It is
+  // not added to errors.
+  arrowFailed: {
+    arrowId: string;
+    kind: FlowArrowKind;
+    originNodeId: string;
+    destinationNodeId: string;
+    errorMessage: string;
+  };
   // The step changed the run state to finished
   flowFinished: { time: number; endNodeIds: string[] };
   // A step ended; always the last event of a step
@@ -140,6 +154,8 @@ export class FlowCanvasExecution
   // came with one
   private domainNames = new Set<string>();
   private functionDomains = new Map<string, string>();
+  // For the functions used as values, in conditions and inputs
+  private findFunction: FunctionLookup = (name) => this.getFunctionExecutor(name);
 
   constructor(id?: string) {
     super(id);
@@ -466,10 +482,9 @@ export class FlowCanvasExecution
       // onSuccess arrows of the nodes that ran (except end nodes, where the
       // run stops) and the onError arrows of the dead ones. Pending and
       // failed nodes don't move on.
-      const origins = new Set<string>();
-      const destinations = new Set<string>();
-      const taken: FlowEngineEvents["arrowTaken"][] = [];
-      for (const status of this.currentNodeIds) {
+      const statuses = this.currentNodeIds;
+      const candidates: FlowArrow[] = [];
+      for (const status of statuses) {
         const node = this.getNode(status.nodeId)!;
         const kind = this.movingKind(node, status);
         if (!kind) {
@@ -477,22 +492,35 @@ export class FlowCanvasExecution
         }
         for (const arrowId of node.getArrowsOrigin()) {
           const arrow = this.getArrow(arrowId);
-          if (
-            arrow &&
-            arrow.kind == kind &&
-            evaluateCompositeCondition(arrow.conditions, this.model)
-          ) {
-            origins.add(arrow.originNodeId);
-            destinations.add(arrow.destinationNodeId);
-            taken.push({
-              arrowId: arrow.id,
-              kind: arrow.kind,
-              originNodeId: arrow.originNodeId,
-              destinationNodeId: arrow.destinationNodeId,
-            });
+          if (arrow && arrow.kind == kind) {
+            candidates.push(arrow);
           }
         }
       }
+      const results = await Promise.all(
+        candidates.map((arrow) => this.isArrowTrue(arrow)),
+      );
+      const origins = new Set<string>();
+      const destinations = new Set<string>();
+      const taken: FlowEngineEvents["arrowTaken"][] = [];
+      candidates.forEach((arrow, i) => {
+        // The functions of the conditions take time: skip the arrows removed
+        // meanwhile, and all of them if reset() started another run
+        if (
+          results[i] &&
+          this.currentNodeIds === statuses &&
+          this.getArrow(arrow.id) === arrow
+        ) {
+          origins.add(arrow.originNodeId);
+          destinations.add(arrow.destinationNodeId);
+          taken.push({
+            arrowId: arrow.id,
+            kind: arrow.kind,
+            originNodeId: arrow.originNodeId,
+            destinationNodeId: arrow.destinationNodeId,
+          });
+        }
+      });
 
       // 3. Leave the origins of the true arrows. This is done before
       // activating destinations, so a node that is both (a self-loop, or one
@@ -533,6 +561,27 @@ export class FlowCanvasExecution
       });
     } finally {
       this.running = false;
+    }
+  }
+
+  // Never rejects: an arrow whose conditions can't be evaluated is not true,
+  // even if they are negated
+  private async isArrowTrue(arrow: FlowArrow): Promise<boolean> {
+    try {
+      return await evaluateCompositeConditionAsync(
+        arrow.conditions,
+        this.model,
+        this.findFunction,
+      );
+    } catch (error) {
+      this.engineEvents.emit("arrowFailed", {
+        arrowId: arrow.id,
+        kind: arrow.kind,
+        originNodeId: arrow.originNodeId,
+        destinationNodeId: arrow.destinationNodeId,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   }
 
@@ -602,7 +651,7 @@ export class FlowCanvasExecution
       if (!executor) {
         throw new Error(`No executor with name ${element.name}`);
       }
-      await executor.execute(element, this.model);
+      await executor.execute(element, this.model, this.findFunction);
       status.nextExecution = i + 1;
     }
   }
