@@ -339,3 +339,84 @@ describe("FlowCanvasExecution validate functions used as values", () => {
     ]);
   });
 });
+
+// An order is approved when it fits in the credit of the customer, next to
+// what they already owe; otherwise a person reviews it. Only uses the
+// built-in functions of a canvas.
+describe("FlowCanvasExecution order approval with sum", () => {
+  const orderTotal = f("sum", { in1: v("order.subtotal"), in2: v("order.shipping") });
+  const newDebt = f("sum", { in1: orderTotal, in2: v("customer.debt") });
+
+  const assign = (source: DynamicVariableRef, path: string): FunctionType => ({
+    name: "assign",
+    inputs: [{ name: "in", source }],
+    outputs: [{ name: "out", source: v(path) }],
+  });
+
+  async function orderFlow(model: any): Promise<FlowCanvasExecution> {
+    const canvas = new FlowCanvasExecution();
+    const arrow = (destinationNodeId: string, type: ConditionType) => ({
+      id: `to-${destinationNodeId}`,
+      originNodeId: "received",
+      originAnchor: "right" as const,
+      destinationNodeId,
+      destinationAnchor: "left" as const,
+      conditions: group(leaf(newDebt, type, v("customer.credit"))),
+    });
+    await canvas.loadJson({
+      id: "order",
+      nodes: [
+        { id: "received", type: "", isStart: true },
+        {
+          id: "approve",
+          type: "",
+          isEnd: true,
+          executions: [assign(newDebt, "customer.debt"), assign(c("approved"), "order.status")],
+        },
+        {
+          id: "review",
+          type: "",
+          isEnd: true,
+          executions: [assign(c("review"), "order.status")],
+        },
+      ],
+      arrows: [arrow("approve", "<="), arrow("review", ">")],
+      model,
+    });
+    return canvas;
+  }
+
+  it.each([
+    ["fits in the credit", 50, "approve", "approved", 140],
+    ["uses exactly all the credit", 110, "approve", "approved", 200],
+    ["goes over the credit because of the debt", 111, "review", "review", 80],
+  ])("when the order %s", async (_label, subtotal, endNode, status, debt) => {
+    const canvas = await orderFlow({
+      order: { subtotal, shipping: 10 },
+      customer: { credit: 200, debt: 80 },
+    });
+    expect(canvas.validate()).toEqual([]);
+
+    // The arrows are evaluated on the first step, without changing the model
+    const before = structuredClone(canvas.model);
+    await canvas.execute();
+    expect(activeIds(canvas)).toEqual([endNode]);
+    expect(canvas.model).toEqual(before);
+
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("finished");
+    expect(canvas.model.order.status).toBe(status);
+    expect(canvas.model.customer.debt).toBe(debt);
+    expect(canvas.errors).toEqual([]);
+  });
+
+  it("counts a customer without debt as owing 0", async () => {
+    const canvas = await orderFlow({
+      order: { subtotal: 190, shipping: 10 },
+      customer: { credit: 200 },
+    });
+    await canvas.execute();
+    await canvas.execute();
+    expect(canvas.model.customer).toEqual({ credit: 200, debt: 200 });
+  });
+});

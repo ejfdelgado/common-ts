@@ -231,6 +231,7 @@ describe("FlowCanvasExecution function catalog", () => {
       ["assign", "core"],
       ["getDate", "core"],
       ["increment", null],
+      ["sum", "core"],
       ["emit", "core"],
       ["readTemperature", "thermostat"],
       ["setHeater", "thermostat"],

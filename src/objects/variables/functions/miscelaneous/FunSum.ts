@@ -38,7 +38,7 @@ export class FunSum extends FunctionExecutor {
       outputs: [
         {
           name: "out",
-          description: "The in1 plus the in2",
+          description: "in1 plus in2; an input without value counts as 0",
           valueType: "number",
           source: {
             type: "CONS",
