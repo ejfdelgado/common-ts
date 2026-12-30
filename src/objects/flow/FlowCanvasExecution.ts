@@ -15,7 +15,7 @@ import { FlowEventBus, type FlowEventListener } from "./FlowEventBus.js";
 import { validateFlow, type FlowValidationProblem } from "./FlowValidation.js";
 import type { FlowNode } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
-import type { SimpleStateRunner } from "./types.js";
+import type { RunnerOptions, SimpleStateRunner, StateRunType } from "./types.js";
 
 export interface FlowNodeStatus {
   nodeId: string;
@@ -153,6 +153,14 @@ export class FlowCanvasExecution
   // This model is the model that will help to evaluate the conditions
   model: any = {};
   errors: FlowExecutionError[] = [];
+  // Moved by start(), pause() and stop(), and to FINISHED by the step that
+  // finishes the run. It stays in STOP when the flow is only driven with
+  // execute(). Not part of the saved state, and neither is its clock.
+  state: StateRunType = "STOP";
+  // Clock of getMillisFromStart(): the millis played until the last pause, and
+  // when it was last started or resumed (epoch millis), null while it is still
+  private playedMillis = 0;
+  private playingSince: number | null = null;
   // Guards against overlapping execute() calls (e.g. from a timer)
   private running = false;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
@@ -270,6 +278,7 @@ export class FlowCanvasExecution
   // If the canvas fails to load or a status is invalid, everything is
   // restored as it was and the error is rethrown. It can't be called while
   // execute() runs, and execute() calls made while it loads are skipped.
+  // The loaded run is in STOP: start() continues it from its active nodes.
   override async loadJson(spec: FlowCanvasExecutionLoadSpec): Promise<void> {
     if (this.running) {
       throw new Error("Cannot load while execute() is running");
@@ -293,6 +302,9 @@ export class FlowCanvasExecution
       this.time = typeof spec.time == "number" ? spec.time : 0;
       this.model = structuredClone(spec.model ?? {});
       this.errors = structuredClone(spec.errors ?? []);
+      this.state = "STOP";
+      this.playedMillis = 0;
+      this.playingSince = null;
     } catch (error) {
       Object.assign(this, previous);
       throw error;
@@ -367,11 +379,19 @@ export class FlowCanvasExecution
     };
   }
 
-  // Starts a new run from the nodes marked isStart, and clears the errors
+  // Starts a new run from the nodes marked isStart, and clears the errors and
+  // the clock. The model is kept. It stays playing or paused if it was.
   async reset() {
     this.time = 0;
     this.errors = [];
     this.currentNodeIds = this.startStatuses();
+    this.playedMillis = 0;
+    if (this.playingSince !== null) {
+      this.playingSince = Date.now();
+    }
+    if (this.state == "FINISHED") {
+      this.state = "STOP";
+    }
   }
 
   isDead(status: FlowNodeStatus): boolean {
@@ -466,9 +486,10 @@ export class FlowCanvasExecution
 
   // One step of the flow. Call it repeatedly (e.g. from a timer or after the
   // model changes). A call made while the previous one is still running is
-  // skipped. Emits the engine events of the step (see FlowEngineEvents).
+  // skipped, and so are the ones made while the flow is paused. Emits the
+  // engine events of the step (see FlowEngineEvents).
   async execute() {
-    if (this.running) {
+    if (this.running || this.state == "PAUSED") {
       return;
     }
     this.running = true;
@@ -565,6 +586,11 @@ export class FlowCanvasExecution
       }
       const runState = this.getRunState();
       if (runState == "finished" && previousRunState != "finished") {
+        // Also if it was paused during this step: nothing is left to resume
+        if (this.state != "STOP") {
+          this.stopClock();
+          this.state = "FINISHED";
+        }
         this.engineEvents.emit("flowFinished", {
           time: this.time,
           endNodeIds: this.currentNodeIds.map((status) => status.nodeId),
@@ -701,16 +727,64 @@ export class FlowCanvasExecution
     this.flowEvents.emit(name, data);
   }
 
-  start(): Promise<void> {
-    throw new Error("Method not implemented.");
+  // Plays the flow: starts its clock and lets execute() run steps. It runs no
+  // step itself: the app calls execute() when it needs to, e.g. from a timer.
+  // - paused: resumes the run and its clock where they were
+  // - finished, stopped or without active nodes: starts a new run, see reset()
+  // - otherwise, e.g. after loadJson(): continues from the active nodes, with
+  //   the clock at 0
+  // Does nothing if it is already playing.
+  async start(options: RunnerOptions): Promise<void> {
+    if (this.state == "PLAYING") {
+      return;
+    }
+    const resumes = this.state == "PAUSED";
+    const runState = this.getRunState();
+    this.state = "PLAYING";
+    this.playingSince = Date.now();
+    if (!resumes) {
+      this.playedMillis = 0;
+      if (runState == "finished" || runState == "idle") {
+        await this.reset();
+      }
+    }
   }
-  pause(): Promise<void> {
-    throw new Error("Method not implemented.");
+
+  // Stops the clock and makes execute() skip its steps until start(). Does
+  // nothing if it is not playing. It doesn't wait for the step in progress,
+  // which runs to its end, so a function of the flow can call it.
+  async pause(): Promise<void> {
+    if (this.state != "PLAYING") {
+      return;
+    }
+    this.stopClock();
+    this.state = "PAUSED";
   }
-  stop(): Promise<void> {
-    throw new Error("Method not implemented.");
+
+  // Ends the run, whatever its state: no node is left active, so execute() has
+  // nothing to run, and the clock goes back to 0. The model is kept, and the
+  // errors too until start() begins a new run. As pause(), it doesn't wait for
+  // the step in progress: its functions run to their end, but it takes no
+  // more arrows.
+  async stop(): Promise<void> {
+    this.currentNodeIds = [];
+    this.playedMillis = 0;
+    this.playingSince = null;
+    this.state = "STOP";
   }
+
+  // Time played since start(), without the time it was paused. It stays still
+  // while paused and once finished, and is 0 when stopped.
   getMillisFromStart(): number {
-    throw new Error("Method not implemented.");
+    if (this.playingSince === null) {
+      return this.playedMillis;
+    }
+    // The system time can be set back
+    return this.playedMillis + Math.max(0, Date.now() - this.playingSince);
+  }
+
+  private stopClock() {
+    this.playedMillis = this.getMillisFromStart();
+    this.playingSince = null;
   }
 }

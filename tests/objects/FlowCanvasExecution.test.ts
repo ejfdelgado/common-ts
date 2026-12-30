@@ -11,6 +11,7 @@ import {
   FunctionExecutor,
   type FunctionType,
 } from "../../src/objects/variables/functions/FunctionType.js";
+import type { SimpleStateRunner } from "../../src/objects/flow/types.js";
 import { FunIncrement } from "../../src/objects/variables/functions/miscelaneous/FunIncrement.js";
 
 // Date.now() of the tests: it only moves when a test moves it, so retry
@@ -987,5 +988,204 @@ describe("FlowCanvasExecution failures", () => {
       nodeStatus("loop", false, PatientCanvas.MAX_TRIES, 0, 0),
     ]);
     expect(canvas.getRunState()).toBe("stuck");
+  });
+});
+
+// start(), pause() and stop() move the state and the clock; the steps are
+// still run by calling execute()
+describe("FlowCanvasExecution start, pause and stop", () => {
+  it("plays until it finishes, and the clock stays at the final time", async () => {
+    const canvas = await loadFlow("flow002.json");
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["STOP", 0]);
+
+    await canvas.start();
+    // start() runs no step
+    expect(canvas.model.counter).toBe(0);
+    const states: string[] = [canvas.state];
+    for (let i = 0; i < 4; i++) {
+      now += 100;
+      await canvas.execute();
+      states.push(canvas.state);
+    }
+    expect(states).toEqual(["PLAYING", "PLAYING", "PLAYING", "PLAYING", "FINISHED"]);
+    now += 1000;
+    expect(canvas.getMillisFromStart()).toBe(400);
+  });
+
+  it("runs no steps while paused, and doesn't count that time", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    await canvas.execute();
+    now += 100;
+    await canvas.pause();
+    const paused = canvas.getJson();
+    now += 5000;
+    await canvas.execute();
+    await canvas.pause();
+    expect(canvas.state).toBe("PAUSED");
+    expect(canvas.getMillisFromStart()).toBe(100);
+    expect(canvas.getJson()).toEqual(paused);
+
+    await canvas.start();
+    now += 20;
+    // Already playing: the clock is not restarted
+    await canvas.start();
+    expect(canvas.getMillisFromStart()).toBe(120);
+    await canvas.execute();
+    expect(canvas.model.counter).toBe(2);
+  });
+
+  it("only pauses while playing", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.pause();
+    expect(canvas.state).toBe("STOP");
+    await canvas.start();
+    await runFlow002(canvas);
+    await canvas.pause();
+    expect(canvas.state).toBe("FINISHED");
+  });
+
+  it("has nothing to run once stopped, until start() begins a new run", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    await canvas.execute();
+    await canvas.execute();
+    now += 100;
+    await canvas.stop();
+    await canvas.execute();
+    expect([canvas.state, canvas.getRunState()]).toEqual(["STOP", "idle"]);
+    expect(canvas.getMillisFromStart()).toBe(0);
+    // The model is kept
+    expect(canvas.model.counter).toBe(2);
+
+    await canvas.start();
+    now += 30;
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0)]);
+    expect(canvas.getMillisFromStart()).toBe(30);
+  });
+
+  it("stops from a pause", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    now += 100;
+    await canvas.pause();
+    await canvas.stop();
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["STOP", 0]);
+  });
+
+  it("starts a new run once finished", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    now += 100;
+    await runFlow002(canvas);
+    expect(canvas.state).toBe("FINISHED");
+    await canvas.start();
+    expect([canvas.state, canvas.getRunState()]).toEqual(["PLAYING", "running"]);
+    expect(canvas.getMillisFromStart()).toBe(0);
+  });
+
+  it("starts a canvas built by hand from its start nodes", async () => {
+    const canvas = new FlowCanvasExecution();
+    await canvas.addNode({ id: "only", type: "", isStart: true, isEnd: true } as any);
+    await canvas.start();
+    await canvas.execute();
+    expect(canvas.state).toBe("FINISHED");
+  });
+
+  it("continues a loaded run from its active nodes", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    await canvas.execute();
+    await canvas.execute();
+    const saved = JSON.parse(JSON.stringify(canvas.getJson()));
+
+    // Loading replaces the run, so it is not playing any more
+    await canvas.loadJson(saved);
+    expect(canvas.state).toBe("STOP");
+    await canvas.start();
+    expect(canvas.getJson()).toEqual(saved);
+    await canvas.execute();
+    expect(canvas.model.counter).toBe(3);
+  });
+
+  it("keeps playing if loadJson() fails", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    now += 100;
+    await expect(
+      canvas.loadJson({ id: "bad", nodes: [], arrows: [], currentNodeIds: [nodeStatus("x", false, 0)] }),
+    ).rejects.toThrow("missing node");
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["PLAYING", 100]);
+  });
+
+  it("restarts the clock on reset(), and stays playing", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    now += 100;
+    await canvas.reset();
+    now += 10;
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["PLAYING", 10]);
+  });
+
+  it("finishes if it was paused during its last step", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start();
+    canvas.subscribeEngine("nodeFinished", ({ nodeId }) => {
+      if (nodeId == "done") {
+        void canvas.pause();
+      }
+    });
+    await runFlow002(canvas);
+    expect(canvas.state).toBe("FINISHED");
+  });
+
+  it("leaves the state in STOP when it is only driven with execute()", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await runFlow002(canvas);
+    expect([canvas.state, canvas.getRunState()]).toEqual(["STOP", "finished"]);
+    expect(canvas.getMillisFromStart()).toBe(0);
+  });
+
+  // A function gets the canvas as its runner
+  class FunRunner extends FunctionExecutor {
+    millis: number[] = [];
+    private action: "pause" | "stop";
+
+    constructor(action: "pause" | "stop") {
+      super();
+      this.action = action;
+    }
+
+    async internalExecute(_data: any, runner: SimpleStateRunner): Promise<any> {
+      this.millis.push(runner.getMillisFromStart());
+      await runner[this.action]();
+      return {};
+    }
+
+    getFunctionSpec(): FunctionType {
+      return { name: "runner", inputs: [], outputs: [] };
+    }
+  }
+
+  it.each<{ action: "pause" | "stop"; state: string; active: FlowNodeStatus[] }>([
+    // The step ends as usual: the self-arrow activates "loop" again
+    { action: "pause", state: "PAUSED", active: [nodeStatus("loop", false, 0)] },
+    // The arrows of "loop" are not taken
+    { action: "stop", state: "STOP", active: [] },
+  ])("lets a function $action the flow that runs it", async ({ action, state, active }) => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      nodeSpec(spec, "loop").executions.push({ name: "runner", inputs: [], outputs: [] });
+    });
+    const fun = new FunRunner(action);
+    canvas.registerFunctionExecutor(fun);
+    await canvas.start();
+    now += 100;
+    for (let i = 0; i < 4; i++) {
+      await canvas.execute();
+    }
+    expect(fun.millis).toEqual([100]);
+    expect(canvas.state).toBe(state);
+    expect(canvas.currentNodeIds).toEqual(active);
+    expect(canvas.model.counter).toBe(1);
   });
 });
