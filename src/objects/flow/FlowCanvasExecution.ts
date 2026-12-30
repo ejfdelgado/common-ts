@@ -15,7 +15,13 @@ import { FlowEventBus, type FlowEventListener } from "./FlowEventBus.js";
 import { validateFlow, type FlowValidationProblem } from "./FlowValidation.js";
 import type { FlowNode } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
-import type { RunnerOptions, SimpleStateRunner, StateRunType } from "./types.js";
+import type {
+  RunnerOptions,
+  SimpleStateRunner,
+  StateRunEventData,
+  StateRunEvents,
+  StateRunType,
+} from "./types.js";
 
 export interface FlowNodeStatus {
   nodeId: string;
@@ -172,10 +178,14 @@ export class FlowCanvasExecution
   // Guards against overlapping execute() calls (e.g. the loop and the app)
   private running = false;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
-  // Two topics, with their own listeners, not part of the saved state: the
-  // events of the flow (its "emit" functions) and the events of the engine
+  // Three topics, with their own listeners, not part of the saved state: the
+  // events of the flow (its "emit" functions), the events of the engine, and
+  // the ones of the runner (its state and its steps)
   private flowEvents = new FlowEventBus<{ [name: string]: any }>();
   private engineEvents = new FlowEventBus<FlowEngineEvents>("engine");
+  private runnerEvents = new FlowEventBus<
+    Record<StateRunEvents, StateRunEventData>
+  >("runner");
   // Names of the registered domains, and the domain of each function that
   // came with one
   private domainNames = new Set<string>();
@@ -301,6 +311,7 @@ export class FlowCanvasExecution
       errors: this.errors,
     };
     this.running = true;
+    let stopped = false;
     try {
       await super.loadJson(spec);
       this.currentNodeIds =
@@ -310,13 +321,15 @@ export class FlowCanvasExecution
       this.time = typeof spec.time == "number" ? spec.time : 0;
       this.model = structuredClone(spec.model ?? {});
       this.errors = structuredClone(spec.errors ?? []);
-      this.leavePlaying("STOP");
-      this.playedMillis = 0;
+      stopped = this.leavePlaying("STOP");
     } catch (error) {
       Object.assign(this, previous);
       throw error;
     } finally {
       this.running = false;
+    }
+    if (stopped) {
+      this.emitRunner("STOP");
     }
   }
 
@@ -389,15 +402,20 @@ export class FlowCanvasExecution
   // Starts a new run from the nodes marked isStart, and clears the errors and
   // the clock. The model is kept. It stays playing or paused if it was.
   async reset() {
+    this.restart();
+    if (this.state == "FINISHED") {
+      this.state = "STOP";
+      this.emitRunner("STOP");
+    }
+  }
+
+  private restart() {
     this.time = 0;
     this.errors = [];
     this.currentNodeIds = this.startStatuses();
     this.playedMillis = 0;
     if (this.playingSince !== null) {
       this.playingSince = Date.now();
-    }
-    if (this.state == "FINISHED") {
-      this.state = "STOP";
     }
   }
 
@@ -491,12 +509,29 @@ export class FlowCanvasExecution
     return this.engineEvents.unsubscribe(name, listener);
   }
 
+  // See StateRunEvents. Listeners are called right when the event happens, once
+  // the state is up to date, so they can call start(), pause() or stop(). On
+  // EXECUTE_END the step is over, so execute() and loadJson() work too.
+  subscribeRunner<K extends StateRunEvents>(
+    name: K,
+    listener: FlowEventListener<StateRunEventData, K>,
+  ): () => void {
+    return this.runnerEvents.subscribe(name, listener);
+  }
+
+  private emitRunner(name: StateRunEvents) {
+    this.runnerEvents.emit(name, {
+      state: this.state,
+      millisFromStart: this.getMillisFromStart(),
+    });
+  }
+
   // One step of the flow. start() calls it in a loop. It can also be called
   // directly, to run a flow step by step without start(), or to not wait for
   // the next step of the loop (e.g. after the model changes). A call made while
   // the previous one is still running is skipped, and so are the ones made
   // while the flow is paused. Emits the engine events of the step (see
-  // FlowEngineEvents).
+  // FlowEngineEvents), between EXECUTE_START and EXECUTE_END of the runner.
   async execute() {
     if (this.running || this.state == "PAUSED") {
       return;
@@ -504,6 +539,7 @@ export class FlowCanvasExecution
     this.running = true;
     try {
       this.time = Date.now();
+      this.emitRunner("EXECUTE_START");
       // Drop statuses whose node was removed from the canvas
       this.currentNodeIds = this.currentNodeIds.filter((status) =>
         this.getNode(status.nodeId),
@@ -616,6 +652,7 @@ export class FlowCanvasExecution
       });
     } finally {
       this.running = false;
+      this.emitRunner("EXECUTE_END");
     }
   }
 
@@ -772,9 +809,10 @@ export class FlowCanvasExecution
     if (!resumes) {
       this.playedMillis = 0;
       if (runState == "finished" || runState == "idle") {
-        await this.reset();
+        this.restart();
       }
     }
+    this.emitRunner("START");
   }
 
   // Stops the loop and the clock until start(). Does nothing if it is not
@@ -783,6 +821,7 @@ export class FlowCanvasExecution
   async pause(): Promise<void> {
     if (this.state == "PLAYING") {
       this.leavePlaying("PAUSED");
+      this.emitRunner("PAUSE");
     }
   }
 
@@ -792,8 +831,9 @@ export class FlowCanvasExecution
   // progress: its functions run to their end, but it takes no more arrows.
   async stop(): Promise<void> {
     this.currentNodeIds = [];
-    this.leavePlaying("STOP");
-    this.playedMillis = 0;
+    if (this.leavePlaying("STOP")) {
+      this.emitRunner("STOP");
+    }
   }
 
   // Time played since start(), without the time it was paused. It stays still
@@ -821,12 +861,15 @@ export class FlowCanvasExecution
   }
 
   // Every way out of PLAYING goes through here, so the loop and the clock
-  // never outlive it
-  private leavePlaying(state: StateRunType) {
+  // never outlive it. STOP also sets the clock back to 0. Returns true if the
+  // state changed.
+  private leavePlaying(state: StateRunType): boolean {
     clearTimeout(this.loop?.timer);
     this.loop = null;
-    this.playedMillis = this.getMillisFromStart();
+    this.playedMillis = state == "STOP" ? 0 : this.getMillisFromStart();
     this.playingSince = null;
+    const changed = this.state != state;
     this.state = state;
+    return changed;
   }
 }

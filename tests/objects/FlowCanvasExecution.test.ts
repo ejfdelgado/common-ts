@@ -11,7 +11,7 @@ import {
   FunctionExecutor,
   type FunctionType,
 } from "../../src/objects/variables/functions/FunctionType.js";
-import type { SimpleStateRunner } from "../../src/objects/flow/types.js";
+import type { SimpleStateRunner, StateRunEvents } from "../../src/objects/flow/types.js";
 import { FunIncrement } from "../../src/objects/variables/functions/miscelaneous/FunIncrement.js";
 
 // Date.now() of the tests: it only moves when a test moves it, so retry
@@ -1364,5 +1364,197 @@ describe("FlowCanvasExecution start, pause and stop", () => {
     expect([canvas.getMillisFromStart(), canvas.getRunState()]).toEqual([450, "waiting"]);
     await pass(300);
     expect(canvas.state).toBe("FINISHED");
+  });
+
+  // subscribeRunner() tells the changes of the state, and each step
+  describe("runner events", () => {
+    const RUNNER_EVENTS: StateRunEvents[] = [
+      "START",
+      "PAUSE",
+      "STOP",
+      "EXECUTE_START",
+      "EXECUTE_END",
+    ];
+
+    // Records the given runner events as [name, state, millisFromStart]
+    function recordRunner(canvas: FlowCanvasExecution, names = RUNNER_EVENTS) {
+      const log: [string, string, number][] = [];
+      for (const name of names) {
+        canvas.subscribeRunner(name, (data, eventName) => {
+          log.push([eventName, data.state, data.millisFromStart]);
+        });
+      }
+      return log;
+    }
+    const STATE_EVENTS: StateRunEvents[] = ["START", "PAUSE", "STOP"];
+
+    it("reports a run, whose last step has the state FINISHED", async () => {
+      const canvas = await loadFlow("flow002.json");
+      const log = recordRunner(canvas);
+      await canvas.start(OPTIONS);
+      await pass(1000);
+      expect(log).toEqual([
+        ["START", "PLAYING", 0],
+        ["EXECUTE_START", "PLAYING", 0],
+        ["EXECUTE_END", "PLAYING", 0],
+        ["EXECUTE_START", "PLAYING", 100],
+        ["EXECUTE_END", "PLAYING", 100],
+        ["EXECUTE_START", "PLAYING", 200],
+        ["EXECUTE_END", "PLAYING", 200],
+        ["EXECUTE_START", "PLAYING", 300],
+        ["EXECUTE_END", "FINISHED", 300],
+      ]);
+    });
+
+    it("reports start(), pause() and stop() only when they change the state", async () => {
+      const canvas = await loadFlow("flow002.json");
+      const log = recordRunner(canvas, STATE_EVENTS);
+      await canvas.pause();
+      await canvas.stop();
+      expect(log).toEqual([]);
+      await canvas.start(OPTIONS);
+      await canvas.start(OPTIONS);
+      await pass(50);
+      await canvas.pause();
+      await canvas.pause();
+      await pass(1000);
+      await canvas.start(OPTIONS);
+      await pass(10);
+      await canvas.stop();
+      await canvas.stop();
+      expect(log).toEqual([
+        ["START", "PLAYING", 0],
+        ["PAUSE", "PAUSED", 50],
+        ["START", "PLAYING", 50],
+        ["STOP", "STOP", 0],
+      ]);
+    });
+
+    it("keeps the order of calls that are not awaited", async () => {
+      const canvas = await loadFlow("flow002.json");
+      const log = recordRunner(canvas, STATE_EVENTS);
+      // From idle, start() begins a new run
+      await canvas.stop();
+      await Promise.all([canvas.start(OPTIONS), canvas.pause(), canvas.stop()]);
+      expect(log.map(([name]) => name)).toEqual(["START", "PAUSE", "STOP"]);
+    });
+
+    it("reports STOP when loadJson() or reset() take the state to it", async () => {
+      const spec = await readFlow("flow002.json");
+      const canvas = await loadFlow("flow002.json");
+      const log = recordRunner(canvas, ["STOP"]);
+      await canvas.loadJson(spec);
+      expect(log).toEqual([]);
+
+      await canvas.start(OPTIONS);
+      const bad = { ...spec, currentNodeIds: [nodeStatus("x", false, 0)] };
+      await expect(canvas.loadJson(bad)).rejects.toThrow("missing node");
+      expect(log).toEqual([]);
+      await canvas.loadJson(spec);
+      expect(log).toEqual([["STOP", "STOP", 0]]);
+
+      await canvas.start(OPTIONS);
+      await pass(1000);
+      expect([canvas.state, log.length]).toEqual(["FINISHED", 1]);
+      await canvas.reset();
+      expect(log.length).toBe(2);
+    });
+
+    it("reports the steps of a flow driven with execute(), but not the skipped ones", async () => {
+      const canvas = await loadFlow("flow002.json");
+      const log = recordRunner(canvas);
+      await Promise.all([canvas.execute(), canvas.execute()]);
+      expect(log).toEqual([
+        ["EXECUTE_START", "STOP", 0],
+        ["EXECUTE_END", "STOP", 0],
+      ]);
+      await canvas.start(OPTIONS);
+      await canvas.pause();
+      log.length = 0;
+      await canvas.execute();
+      expect(log).toEqual([]);
+    });
+
+    it("can load another flow on EXECUTE_END, once the step in progress is over", async () => {
+      const spec = await readFlow("flow002.json");
+      const canvas = await loadFlow("flow002.json");
+      canvas.registerFunctionExecutor(new FunSlowIncrement());
+      await canvas.start(OPTIONS);
+      await pass(1);
+      await canvas.stop();
+      await expect(canvas.loadJson(spec)).rejects.toThrow("Cannot load while");
+
+      const loaded = vi.fn();
+      const unsubscribe = canvas.subscribeRunner("EXECUTE_END", () => {
+        unsubscribe();
+        return canvas.loadJson({ ...spec, id: "other" }).then(loaded);
+      });
+      await pass(10);
+      expect(loaded).toHaveBeenCalledTimes(1);
+      expect([canvas.id, canvas.getRunState()]).toEqual(["other", "running"]);
+    });
+
+    it("can start again from a STOP listener", async () => {
+      const canvas = await loadFlow("flow002.json");
+      const log = recordRunner(canvas, STATE_EVENTS);
+      const unsubscribe = canvas.subscribeRunner("STOP", () => {
+        unsubscribe();
+        void canvas.start(OPTIONS);
+      });
+      await canvas.start(OPTIONS);
+      await canvas.stop();
+      expect(log.map(([name]) => name)).toEqual(["START", "STOP", "START"]);
+      expect(canvas.state).toBe("PLAYING");
+      expect(vi.getTimerCount()).toBe(1);
+    });
+
+    it("is a topic apart from the events of the flow", async () => {
+      const canvas = await loadFlow("flow002.json", (spec) => withTick(spec, "START"));
+      const fromRunner = vi.fn();
+      const fromFlow = vi.fn();
+      canvas.subscribeRunner("START", (data) => fromRunner(data));
+      canvas.subscribe("START", (data) => fromFlow(data));
+      await canvas.start(OPTIONS);
+      await pass(1000);
+      expect(fromRunner.mock.calls).toEqual([[{ state: "PLAYING", millisFromStart: 0 }]]);
+      expect(fromFlow.mock.calls).toEqual([[1], [2], [3]]);
+    });
+
+    it("lets a function hear the runner that runs it, and unsubscribe", async () => {
+      // Runs until the flow is stopped
+      class FunUntilStop extends FunctionExecutor {
+        ended = 0;
+        async internalExecute(_data: any, runner: SimpleStateRunner): Promise<any> {
+          await new Promise<void>((resolve) => {
+            const unsubscribe = runner.subscribeRunner("STOP", () => {
+              unsubscribe();
+              this.ended++;
+              resolve();
+            });
+          });
+          return {};
+        }
+        getFunctionSpec(): FunctionType {
+          return { name: "untilStop", inputs: [], outputs: [] };
+        }
+      }
+      const canvas = await loadFlow("flow002.json", (spec) => {
+        nodeSpec(spec, "loop").executions.push({ name: "untilStop", inputs: [], outputs: [] });
+      });
+      const fun = new FunUntilStop();
+      canvas.registerFunctionExecutor(fun);
+      const steps = recordRunner(canvas, ["EXECUTE_END"]);
+      await canvas.start(OPTIONS);
+      await pass(5000);
+      expect(steps).toEqual([]);
+      await canvas.stop();
+      await pass(0);
+      expect(steps).toEqual([["EXECUTE_END", "STOP", 0]]);
+
+      await canvas.start(OPTIONS);
+      await pass(0);
+      await canvas.stop();
+      expect(fun.ended).toBe(2);
+    });
   });
 });

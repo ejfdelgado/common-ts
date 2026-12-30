@@ -13,6 +13,7 @@ function runnerAt(millis: number): SimpleStateRunner {
         pause: async () => {},
         stop: async () => {},
         getMillisFromStart: () => millis,
+        subscribeRunner: () => () => {},
     };
 }
 

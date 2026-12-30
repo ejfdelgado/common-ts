@@ -46,6 +46,7 @@ const STOPPED_RUNNER: SimpleStateRunner = {
     pause: async () => {},
     stop: async () => {},
     getMillisFromStart: () => 0,
+    subscribeRunner: () => () => {},
 };
 
 // Like resolveDynamicVariable, and a FUN is run: its value is its first output. Nothing is
