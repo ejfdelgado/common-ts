@@ -15,6 +15,7 @@ import { FlowEventBus, type FlowEventListener } from "./FlowEventBus.js";
 import { validateFlow, type FlowValidationProblem } from "./FlowValidation.js";
 import type { FlowNode } from "./FlowNode.js";
 import type { FlowSerializable } from "./FlowSerializable.js";
+import type { SimpleStateRunner } from "./types.js";
 
 export interface FlowNodeStatus {
   nodeId: string;
@@ -65,7 +66,12 @@ export interface FlowEmitter {
 //   arrows, or ran without onSuccess arrows and is not an end node
 // - finished: only end nodes that ran are left
 // - idle: no active node, e.g. a flow without start nodes
-export type FlowRunState = "running" | "waiting" | "stuck" | "finished" | "idle";
+export type FlowRunState =
+  | "running"
+  | "waiting"
+  | "stuck"
+  | "finished"
+  | "idle";
 
 // Events the engine emits while it runs a step, with their data. They are a
 // topic of their own, apart from the events a flow emits with emit().
@@ -124,7 +130,11 @@ export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
 
 export class FlowCanvasExecution
   extends FlowCanvas
-  implements FlowSerializable, FlowCanvasExecutionSpec, FlowEmitter
+  implements
+    FlowSerializable,
+    FlowCanvasExecutionSpec,
+    FlowEmitter,
+    SimpleStateRunner
 {
   // Failed attempts allowed before a node is considered dead
   static MAX_TRIES = 3;
@@ -155,7 +165,8 @@ export class FlowCanvasExecution
   private domainNames = new Set<string>();
   private functionDomains = new Map<string, string>();
   // For the functions used as values, in conditions and inputs
-  private findFunction: FunctionLookup = (name) => this.getFunctionExecutor(name);
+  private findFunction: FunctionLookup = (name) =>
+    this.getFunctionExecutor(name);
 
   constructor(id?: string) {
     super(id);
@@ -192,7 +203,10 @@ export class FlowCanvasExecution
 
     const types = new Set<string>();
     for (const builder of nodeTypes) {
-      const taken = Object.prototype.hasOwnProperty.call(this.builders, builder.type);
+      const taken = Object.prototype.hasOwnProperty.call(
+        this.builders,
+        builder.type,
+      );
       if (taken || types.has(builder.type)) {
         throw new Error(
           `Node type "${builder.type}" of domain ${domain.name} is already registered`,
@@ -203,7 +217,9 @@ export class FlowCanvasExecution
     const names = new Set<string>();
     for (const { name } of functions) {
       if (this.getFunctionExecutor(name) || names.has(name)) {
-        throw new Error(`Function ${name} of domain ${domain.name} is already registered`);
+        throw new Error(
+          `Function ${name} of domain ${domain.name} is already registered`,
+        );
       }
       names.add(name);
     }
@@ -610,7 +626,9 @@ export class FlowCanvasExecution
     status.retryCounter++;
     const timestamp = Date.now();
     const dead = this.isDead(status);
-    status.retryAt = dead ? 0 : timestamp + this.retryDelay(status.retryCounter);
+    status.retryAt = dead
+      ? 0
+      : timestamp + this.retryDelay(status.retryCounter);
     this.errors.push({ timestamp, nodeId: node.id, errorMessage });
     if (dead) {
       this.writeLastError({ nodeId: node.id, errorMessage, timestamp });
@@ -651,7 +669,7 @@ export class FlowCanvasExecution
       if (!executor) {
         throw new Error(`No executor with name ${element.name}`);
       }
-      await executor.execute(element, this.model, this.findFunction);
+      await executor.execute(element, this.model, this, this.findFunction);
       status.nextExecution = i + 1;
     }
   }
@@ -681,5 +699,18 @@ export class FlowCanvasExecution
   // event twice.
   emit(name: string, data: any): void {
     this.flowEvents.emit(name, data);
+  }
+
+  start(): Promise<void> {
+    throw new Error("Method not implemented.");
+  }
+  pause(): Promise<void> {
+    throw new Error("Method not implemented.");
+  }
+  stop(): Promise<void> {
+    throw new Error("Method not implemented.");
+  }
+  getMillisFromStart(): number {
+    throw new Error("Method not implemented.");
   }
 }

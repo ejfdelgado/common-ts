@@ -4,6 +4,7 @@ import {
   resolveDynamicVariableAsync,
 } from "../dynamic-variable-tools.js";
 import { SimpleObj } from "../../SimpleObj.js";
+import type { SimpleStateRunner } from "../../flow/types.js";
 
 // What a connector holds, named as the comparable families: "list" is an
 // array, "object" any other non-null object, "any" accepts every value
@@ -76,7 +77,7 @@ export function matchesValueType(
 }
 
 export abstract class FunctionExecutor {
-  abstract internalExecute(data: any): Promise<any>;
+  abstract internalExecute(data: any, runner: SimpleStateRunner): Promise<any>;
 
   abstract getFunctionSpec(): FunctionType;
 
@@ -85,9 +86,10 @@ export abstract class FunctionExecutor {
   async execute(
     spec: FunctionType,
     model: any,
+    runner: SimpleStateRunner,
     findFunction?: FunctionLookup,
   ): Promise<void> {
-    const response = await this.run(spec, model, findFunction);
+    const response = await this.run(spec, model, runner, findFunction);
     spec.outputs.forEach((detail) => {
       const { name, source } = detail;
       // Only a VAR with a path can receive a value, a CONS output is ignored
@@ -107,13 +109,16 @@ export abstract class FunctionExecutor {
   async evaluate(
     spec: FunctionType,
     model: any,
+    runner: SimpleStateRunner,
     findFunction?: FunctionLookup,
   ): Promise<any> {
     const output = this.valueOutput(spec);
     if (output === undefined) {
-      throw new Error(`${spec.name} has no outputs, so it can't be used as a value`);
+      throw new Error(
+        `${spec.name} has no outputs, so it can't be used as a value`,
+      );
     }
-    const response = await this.run(spec, model, findFunction);
+    const response = await this.run(spec, model, runner, findFunction);
     return response?.[output];
   }
 
@@ -126,6 +131,7 @@ export abstract class FunctionExecutor {
   private async run(
     spec: FunctionType,
     model: any,
+    runner: SimpleStateRunner,
     findFunction?: FunctionLookup,
   ): Promise<any> {
     const inputs: FunConnectorType[] = [];
@@ -134,12 +140,22 @@ export abstract class FunctionExecutor {
         inputs.push(input);
         continue;
       }
-      const constant = await resolveDynamicVariableAsync(input.source, model, findFunction);
-      inputs.push({ ...input, source: { type: "CONS", constant, variable: "" } });
+      const constant = await resolveDynamicVariableAsync(
+        input.source,
+        model,
+        findFunction,
+      );
+      inputs.push({
+        ...input,
+        source: { type: "CONS", constant, variable: "" },
+      });
     }
-    const inputModel = FunctionExecutor.buildInputModel({ ...spec, inputs }, model);
+    const inputModel = FunctionExecutor.buildInputModel(
+      { ...spec, inputs },
+      model,
+    );
     this.prepareInputs(inputModel);
-    return this.internalExecute(inputModel);
+    return this.internalExecute(inputModel, runner);
   }
 
   // Applies the contract of the inputs of getFunctionSpec(), so
@@ -156,7 +172,9 @@ export abstract class FunctionExecutor {
       }
       if (!hasValue(value)) {
         if (input.required) {
-          throw new Error(`${own.name} needs a value for its input ${input.name}`);
+          throw new Error(
+            `${own.name} needs a value for its input ${input.name}`,
+          );
         }
         continue;
       }

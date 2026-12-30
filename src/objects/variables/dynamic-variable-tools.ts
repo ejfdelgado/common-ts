@@ -53,7 +53,8 @@ export async function resolveDynamicVariableAsync(
     if (!func || !executor) {
         throw new Error(`No executor with name ${func?.name}`);
     }
-    return executor.evaluate(func, json, findFunction);
+    const runnerMock: any = {};
+    return executor.evaluate(func, json, runnerMock, findFunction);
 }
 
 // Evaluates "a <type> b" against json, using the comparable of a's data type.
