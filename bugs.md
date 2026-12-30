@@ -2,7 +2,7 @@
 
 ## `execute()` falla si un listener elimina un nodo que iba a correr en ese paso
 
-- **Estado:** corregido, sin publicar
+- **Estado:** corregido en 1.9.1
 - **Dónde:** `src/objects/flow/FlowCanvasExecution.ts`, método `execute()`
 - **Afecta a:** 1.9.0
 
