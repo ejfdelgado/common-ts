@@ -448,9 +448,11 @@ export class FlowCanvasExecution
           status.retryAt <= this.time,
       );
       await Promise.all(
-        pending.map((status) =>
-          this.runNode(this.getNode(status.nodeId)!, status),
-        ),
+        pending.map((status) => {
+          // Undefined if a listener removed it while the previous ones started
+          const node = this.getNode(status.nodeId);
+          return node && this.runNode(node, status);
+        }),
       );
 
       // 2. Evaluate the outgoing arrows that can move each node on: the

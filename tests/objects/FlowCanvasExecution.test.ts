@@ -116,6 +116,13 @@ function withTick(spec: any, name: any = "tick") {
   });
 }
 
+// Another start node, that runs in the same step as "loop". It has no arrows, so
+// removeNode() removes it right away: a listener called when "loop" starts can
+// remove it before it runs.
+function withAlone(spec: any) {
+  spec.nodes.push({ id: "alone", type: "", isStart: true, isEnd: true });
+}
+
 // Runs the steps flow002 needs to reach "done" and run it
 async function runFlow002(canvas: FlowCanvasExecution) {
   for (let i = 0; i < 4; i++) {
@@ -758,6 +765,28 @@ describe("FlowCanvasExecution engine events", () => {
     await nested;
     expect(canvas.model.counter).toBe(1);
   });
+
+  it("skips a node removed by a listener before it runs, and waits for the others", async () => {
+    const canvas = await loadFlow("flow002.json", withAlone);
+    canvas.registerFunctionExecutor(new FunSlowIncrement());
+    const started: string[] = [];
+    canvas.subscribeEngine("nodeStarted", ({ nodeId }) => {
+      started.push(nodeId);
+      void canvas.removeNode("alone");
+    });
+    const finished = vi.fn();
+    canvas.subscribeEngine("stepFinished", finished);
+
+    await canvas.execute();
+    // The slow function of "loop" ended before the step did
+    expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
+    expect(finished).toHaveBeenCalledTimes(1);
+    await canvas.execute();
+    expect(canvas.model.counter).toBe(2);
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0)]);
+    expect(started).toEqual(["loop", "loop"]);
+    expect(canvas.errors).toEqual([]);
+  });
 });
 
 // getRunState() tells where the run is from the active nodes. In flow002,
@@ -1285,6 +1314,15 @@ describe("FlowCanvasExecution start, pause and stop", () => {
     await pass(1050);
     expect([canvas.state, canvas.getRunState()]).toEqual(["PLAYING", "idle"]);
     expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("keeps running steps when a listener removes another node of the same step", async () => {
+    const canvas = await loadFlow("flow002.json", withAlone);
+    canvas.subscribeEngine("nodeStarted", () => canvas.removeNode("alone"));
+    await canvas.start(OPTIONS);
+    await pass(1000);
+    expect(canvas.model).toMatchObject({ counter: 3, finished: true });
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["FINISHED", 300]);
   });
 
   it("leaves the state in STOP when it is only driven with execute()", async () => {
