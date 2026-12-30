@@ -1,7 +1,8 @@
+import type { SimpleStateRunner } from "../../../flow/types.js";
 import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
 export class FunIncrement extends FunctionExecutor {
-  async internalExecute(data: any): Promise<any> {
+  async internalExecute(data: any, runner: SimpleStateRunner): Promise<any> {
     return {
       out: typeof data.in == "number" && !isNaN(data.in) ? data.in + 1 : 0,
     };

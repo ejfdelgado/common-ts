@@ -1,4 +1,5 @@
 import type { FlowEmitter } from "../../../flow/FlowCanvasExecution.js";
+import type { SimpleStateRunner } from "../../../flow/types.js";
 import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
 export class FunEmit extends FunctionExecutor {
@@ -10,7 +11,7 @@ export class FunEmit extends FunctionExecutor {
 
   // Throws when name is not a non-empty string, so a flow with a missing
   // event name fails the node instead of emitting a nameless event
-  async internalExecute(data: any): Promise<any> {
+  async internalExecute(data: any, runner: SimpleStateRunner): Promise<any> {
     const name = data.name;
     if (typeof name != "string" || !name) {
       throw new Error(`emit needs a non-empty name, got ${JSON.stringify(name)}`);
