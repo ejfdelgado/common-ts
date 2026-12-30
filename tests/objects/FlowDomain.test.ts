@@ -3,12 +3,13 @@ import { describe, it, expect, vi } from "vitest";
 
 import type { FlowCanvas } from "../../src/objects/flow/FlowCanvas.js";
 import { FlowCanvasExecution } from "../../src/objects/flow/FlowCanvasExecution.js";
-import type { FlowDomain } from "../../src/objects/flow/FlowDomain.js";
-import { FlowNode, FlowNodeBasic, type FlowNodeSpec } from "../../src/objects/flow/FlowNode.js";
+import { FlowNode, FlowNodeBasic } from "../../src/objects/flow/FlowNode.js";
 import type {
+  FlowDomain,
+  FlowNodeSpec,
   FlowValidationCode,
   FlowValidationProblem,
-} from "../../src/objects/flow/FlowValidation.js";
+} from "../../src/objects/flow/types.js";
 import {
   FunctionExecutor,
   type FunctionType,

@@ -4,141 +4,34 @@ import type {
   FunctionLookup,
 } from "../variables/functions/FunctionType.js";
 import { SimpleObj } from "../SimpleObj.js";
-import type { FlowArrow, FlowArrowKind } from "./FlowArrow.js";
-import { FlowCanvas, type FlowCanvasSpec } from "./FlowCanvas.js";
-import {
-  coreDomain,
-  type FlowCatalogFunction,
-  type FlowDomainSource,
-} from "./FlowDomain.js";
-import { FlowEventBus, type FlowEventListener } from "./FlowEventBus.js";
-import { validateFlow, type FlowValidationProblem } from "./FlowValidation.js";
+import type { FlowArrow } from "./FlowArrow.js";
+import { FlowCanvas } from "./FlowCanvas.js";
+import { coreDomain } from "./FlowDomain.js";
+import { FlowEventBus } from "./FlowEventBus.js";
+import { validateFlow } from "./FlowValidation.js";
 import type { FlowNode } from "./FlowNode.js";
-import type { FlowSerializable } from "./FlowSerializable.js";
 import type {
+  FlowArrowKind,
+  FlowCanvasExecutionLoadSpec,
+  FlowCanvasExecutionSpec,
+  FlowCatalogFunction,
+  FlowDomainSource,
+  FlowEmitter,
+  FlowEngineEventName,
+  FlowEngineEvents,
+  FlowEventListener,
+  FlowExecutionError,
+  FlowLoop,
+  FlowNodeStatus,
+  FlowRunState,
+  FlowSerializable,
+  FlowValidationProblem,
   RunnerOptions,
   SimpleStateRunner,
   StateRunEventData,
   StateRunEvents,
   StateRunType,
 } from "./types.js";
-
-export interface FlowNodeStatus {
-  nodeId: string;
-  // true once the node ran successfully; it then waits for an outgoing arrow
-  // to evaluate true
-  executed: boolean;
-  // Failed attempts since the node was last activated. Once it reaches
-  // FlowCanvasExecution.MAX_TRIES the node is dead: it doesn't run again, and
-  // its onError arrows can take the run elsewhere. Otherwise it stays in
-  // currentNodeIds until an arrow activates it again.
-  retryCounter: number;
-  // Time (epoch millis) before which a failed node is not tried again, see
-  // FlowCanvasExecution.retryDelay. 0 when it doesn't wait. A saved status
-  // without it loads as 0.
-  retryAt: number;
-  // Index in the node's executions of the next function to run. After a
-  // failed try it points to the function that failed, so the next try
-  // continues from there instead of running again the ones that succeeded.
-  // Back to 0 when the node finishes or an arrow activates it. A saved status
-  // without it loads as 0.
-  nextExecution: number;
-}
-
-export interface FlowExecutionError {
-  timestamp: number;
-  nodeId: string;
-  errorMessage: string;
-}
-
-export interface FlowCanvasExecutionSpec extends FlowCanvasSpec {
-  time: number;
-  currentNodeIds: FlowNodeStatus[];
-  model: any;
-  errors: FlowExecutionError[];
-}
-
-export interface FlowEmitter {
-  emit(name: string, data: any): void;
-}
-
-// Where the run is, from the statuses in currentNodeIds, checked in order:
-// - running: a node will run on a coming step, right away or once its retry
-//   delay passes
-// - waiting: a node waits for one of its arrows to be true, e.g. after the
-//   model changes: an onSuccess arrow of a node that ran, or an onError arrow
-//   of a dead node
-// - stuck: nothing can run or move on, and a node is dead without onError
-//   arrows, or ran without onSuccess arrows and is not an end node
-// - finished: only end nodes that ran are left
-// - idle: no active node, e.g. a flow without start nodes
-export type FlowRunState =
-  | "running"
-  | "waiting"
-  | "stuck"
-  | "finished"
-  | "idle";
-
-// Events the engine emits while it runs a step, with their data. They are a
-// topic of their own, apart from the events a flow emits with emit().
-export interface FlowEngineEvents {
-  // A node starts a try. retryCounter: tries that failed before this one.
-  // nextExecution: the function it starts at.
-  nodeStarted: { nodeId: string; retryCounter: number; nextExecution: number };
-  // A node ran all its functions
-  nodeFinished: { nodeId: string };
-  // A try of a node failed. nextExecution: the function that failed. retryAt:
-  // when it can be tried again. dead: it reached MAX_TRIES and won't run
-  // again until an arrow activates it; retryAt is then 0.
-  nodeFailed: {
-    nodeId: string;
-    errorMessage: string;
-    retryCounter: number;
-    nextExecution: number;
-    retryAt: number;
-    dead: boolean;
-  };
-  // The condition of an arrow was true, so the flow left its origin and
-  // activated its destination. kind onError: the origin had died.
-  arrowTaken: {
-    arrowId: string;
-    kind: FlowArrowKind;
-    originNodeId: string;
-    destinationNodeId: string;
-  };
-  // A function in the conditions of an arrow failed or isn't registered, so
-  // the arrow was not taken. Its origin keeps waiting and the arrow is
-  // evaluated again on the next step, so this can repeat on every step. It is
-  // not added to errors.
-  arrowFailed: {
-    arrowId: string;
-    kind: FlowArrowKind;
-    originNodeId: string;
-    destinationNodeId: string;
-    errorMessage: string;
-  };
-  // The step changed the run state to finished or, while playing, found it
-  // finished, e.g. because its last waiting node was removed
-  flowFinished: { time: number; endNodeIds: string[] };
-  // A step ended; always the last event of a step
-  stepFinished: {
-    time: number;
-    runState: FlowRunState;
-    currentNodeIds: FlowNodeStatus[];
-  };
-}
-
-export type FlowEngineEventName = keyof FlowEngineEvents;
-
-// What loadJson accepts: the run state is optional, so a plain FlowCanvasSpec
-// (a flow that never ran) loads too
-export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
-  Partial<Omit<FlowCanvasExecutionSpec, keyof FlowCanvasSpec>>;
-
-// The loop of a start(), with the timer of its next step
-interface FlowLoop {
-  timer?: ReturnType<typeof setTimeout>;
-}
 
 export class FlowCanvasExecution
   extends FlowCanvas

@@ -1,10 +1,4 @@
-// Receives the data of an event and its name. What it returns is ignored, so
-// e.g. (data) => list.push(data) is fine. It may be async: it is not awaited,
-// and a rejection is only logged.
-export type FlowEventListener<D = any, N extends string = string> = (
-  data: D,
-  name: N,
-) => unknown;
+import type { FlowEventListener } from "./types.js";
 
 // One topic of events: its listeners by event name. Events maps each event
 // name to the type of its data.

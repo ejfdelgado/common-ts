@@ -3,17 +3,15 @@ import {
   FLOW_ARROW_KINDS,
   FlowArrowBasic,
   type FlowArrow,
-  type FlowArrowSpec,
 } from "./FlowArrow.js";
 import { FLOW_ANCHOR_SIDES } from "./FlowBox.js";
-import { FlowNodeBasic, type FlowNode, type FlowNodeSpec } from "./FlowNode.js";
-import type { FlowSerializable } from "./FlowSerializable.js";
-
-export interface FlowCanvasSpec {
-  id: string;
-  nodes: FlowNodeSpec[];
-  arrows: FlowArrowSpec[];
-}
+import { FlowNodeBasic, type FlowNode } from "./FlowNode.js";
+import type {
+  FlowArrowSpec,
+  FlowCanvasSpec,
+  FlowNodeSpec,
+  FlowSerializable,
+} from "./types.js";
 
 export abstract class FlowCanvas implements FlowSerializable {
   id: string;

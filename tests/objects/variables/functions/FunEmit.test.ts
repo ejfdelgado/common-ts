@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import type { FlowEmitter } from "../../../../src/objects/flow/FlowCanvasExecution.js";
+import type { FlowEmitter } from "../../../../src/objects/flow/types.js";
 import type { FunctionType } from "../../../../src/objects/variables/functions/FunctionType.js";
 import { FunEmit } from "../../../../src/objects/variables/functions/miscelaneous/FunEmit.js";
 import type { DynamicVariableRef } from "../../../../src/objects/variables/types/DynamicVariables.js";

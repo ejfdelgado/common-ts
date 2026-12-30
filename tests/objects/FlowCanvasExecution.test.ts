@@ -1,17 +1,18 @@
 import { readFile } from "node:fs/promises";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 
-import {
-  FlowCanvasExecution,
-  type FlowEngineEventName,
-  type FlowNodeStatus,
-  type FlowRunState,
-} from "../../src/objects/flow/FlowCanvasExecution.js";
+import { FlowCanvasExecution } from "../../src/objects/flow/FlowCanvasExecution.js";
 import {
   FunctionExecutor,
   type FunctionType,
 } from "../../src/objects/variables/functions/FunctionType.js";
-import type { SimpleStateRunner, StateRunEvents } from "../../src/objects/flow/types.js";
+import type {
+  FlowEngineEventName,
+  FlowNodeStatus,
+  FlowRunState,
+  SimpleStateRunner,
+  StateRunEvents,
+} from "../../src/objects/flow/types.js";
 import { FunIncrement } from "../../src/objects/variables/functions/miscelaneous/FunIncrement.js";
 
 // Date.now() of the tests: it only moves when a test moves it, so retry

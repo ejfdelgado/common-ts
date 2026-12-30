@@ -1,30 +1,13 @@
 import { IdGen } from "../IdGen.js";
 import type { CompositeConditionDataType } from "../variables/types/DynamicVariables.js";
-import type { FlowAnchorSide } from "./FlowBox.js";
-import type { FlowSerializable } from "./FlowSerializable.js";
-
-// When the run can follow an arrow, if its conditions are true:
-// - onSuccess: once its origin ran all its functions
-// - onError: once its origin died, after FlowCanvasExecution.MAX_TRIES failed
-//   tries, e.g. to go to a fallback node
-export type FlowArrowKind = "onSuccess" | "onError";
+import type {
+  FlowAnchorSide,
+  FlowArrowKind,
+  FlowArrowSpec,
+  FlowSerializable,
+} from "./types.js";
 
 export const FLOW_ARROW_KINDS: FlowArrowKind[] = ["onSuccess", "onError"];
-
-export interface FlowArrowSpec {
-  // provided or system assigned
-  id?: string;
-  // Defaults to onSuccess
-  kind?: FlowArrowKind;
-  // Conditions; defaults to an empty, non-negated GROUP
-  conditions?: CompositeConditionDataType;
-  // Origin node
-  originNodeId: string;
-  originAnchor: FlowAnchorSide;
-  // Destination node
-  destinationNodeId: string;
-  destinationAnchor: FlowAnchorSide;
-}
 
 export abstract class FlowArrow implements FlowSerializable, FlowArrowSpec {
   id: string;

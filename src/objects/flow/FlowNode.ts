@@ -2,29 +2,7 @@ import { IdGen } from "../IdGen.js";
 import type { FunctionType } from "../variables/functions/FunctionType.js";
 import { FlowBox } from "./FlowBox.js";
 import type { FlowCanvas } from "./FlowCanvas.js";
-import type { FlowSerializable } from "./FlowSerializable.js";
-
-export interface FlowNodeSpec {
-  // provided or system assigned
-  id?: string;
-  // user defined name
-  name?: string;
-  // help allow how to build the node
-  type: string;
-  // Upper Left Corner
-  x?: number;
-  y?: number;
-  // Dimensions
-  width?: number;
-  height?: number;
-  isStart?: boolean;
-  // The run ends here: once the node ran, its outgoing arrows are ignored
-  isEnd?: boolean;
-  // Functions the node runs, in order, each time it is executed
-  executions?: FunctionType[];
-  // Connected arrows are not part of the spec: FlowCanvas.addArrow
-  // registers them on both nodes, so they are rebuilt from the arrows list.
-}
+import type { FlowNodeSpec, FlowSerializable } from "./types.js";
 
 export abstract class FlowNode
   extends FlowBox

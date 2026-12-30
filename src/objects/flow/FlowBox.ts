@@ -1,24 +1,18 @@
-export interface Point2D {
-  x: number;
-  y: number;
-}
+import type {
+  FlowAnchor,
+  FlowAnchorSide,
+  FlowControlId,
+  Point2D,
+  Point3D,
+} from "./types.js";
 
 export function printPoint2D(p: Point2D) {
   return `X: ${p.x.toFixed(2)} Y: ${p.y.toFixed(2)}`;
 }
 
-export interface Point3D {
-  x: number;
-  y: number;
-  z: number;
-}
-
 export function printPoint3D(p: Point3D) {
   return `X: ${p.x.toFixed(2)} Y: ${p.y.toFixed(2)} Z: ${p.z.toFixed(2)}`;
 }
-
-// Side of the box where an anchor lives. Arrows attach to a (box, side) pair.
-export type FlowAnchorSide = "left" | "top" | "right" | "bottom";
 
 export const FLOW_ANCHOR_SIDES: FlowAnchorSide[] = [
   "left",
@@ -27,30 +21,12 @@ export const FLOW_ANCHOR_SIDES: FlowAnchorSide[] = [
   "bottom",
 ];
 
-export interface FlowAnchor extends Point2D {
-  side: FlowAnchorSide;
-  // Unit vector pointing out of the box; arrows leave/enter along it
-  normal: Point2D;
-}
-
 const ANCHOR_NORMALS: Record<FlowAnchorSide, Point2D> = {
   left: { x: -1, y: 0 },
   top: { x: 0, y: -1 },
   right: { x: 1, y: 0 },
   bottom: { x: 0, y: 1 },
 };
-
-// The 8 resize handles, in the same order as FlowBox.controls:
-// 4 corners clockwise from the upper left, then the 4 side midpoints.
-export type FlowControlId =
-  | "top-left"
-  | "top-right"
-  | "bottom-right"
-  | "bottom-left"
-  | "left"
-  | "top"
-  | "right"
-  | "bottom";
 
 export const FLOW_CONTROL_IDS: FlowControlId[] = [
   "top-left",

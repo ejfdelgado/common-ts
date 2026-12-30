@@ -10,47 +10,12 @@ import type {
 } from "../variables/types/DynamicVariables.js";
 import type { FlowCanvasExecution } from "./FlowCanvasExecution.js";
 import type { FlowNode } from "./FlowNode.js";
-
-// error: the run will fail or can't start. warning: the run works, but
-// probably not as meant.
-export type FlowValidationSeverity = "error" | "warning";
-
-export type FlowValidationCode =
-  // error: no node is marked isStart
-  | "noStartNode"
-  // warning: no path of arrows leads to the node from a start node
-  | "unreachableNode"
-  // warning: the node is not an end node and has no onSuccess arrows, so a
-  // run that reaches it gets stuck
-  | "deadEnd"
-  // error: no registered function has the name of a node's execution, or of a
-  // function used as a value (FUN) in an input or in an arrow's conditions
-  | "unknownFunction"
-  // error: the function has no input or output with that name
-  | "unknownInput"
-  | "unknownOutput"
-  // error: a required input without default has no value: it is missing,
-  // a constant null, or a variable without path
-  | "missingInput"
-  // error: a constant input doesn't match the valueType of the input.
-  // Variables and functions are only checked when the function runs.
-  | "invalidInputType"
-  // error: a function used as a value (FUN) has no outputs to take it from
-  | "noOutput";
-
-export interface FlowValidationProblem {
-  severity: FlowValidationSeverity;
-  code: FlowValidationCode;
-  message: string;
-  // The node, or the arrow, that has the problem
-  nodeId?: string;
-  arrowId?: string;
-  // Position of the function in the node's executions
-  executionIndex?: number;
-  // Name of the input or output. When an input is a function, a problem of
-  // that function names its own input or output; the message tells where it is.
-  connector?: string;
-}
+import type {
+  FlowValidationCode,
+  FlowValidationProblem,
+  FlowValidationSeverity,
+  ProblemPlace,
+} from "./types.js";
 
 const SEVERITY: { [code in FlowValidationCode]: FlowValidationSeverity } = {
   noStartNode: "error",
@@ -63,8 +28,6 @@ const SEVERITY: { [code in FlowValidationCode]: FlowValidationSeverity } = {
   invalidInputType: "error",
   noOutput: "error",
 };
-
-type ProblemPlace = Omit<FlowValidationProblem, "severity" | "code" | "message">;
 
 // The problems of the flow on the canvas, before running it: first the ones
 // of the whole flow, then the ones of each node, in the order of the nodes,

@@ -1,5 +1,4 @@
-import type { FlowEmitter } from "../../../flow/FlowCanvasExecution.js";
-import type { SimpleStateRunner } from "../../../flow/types.js";
+import type { FlowEmitter, SimpleStateRunner } from "../../../flow/types.js";
 import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
 export class FunEmit extends FunctionExecutor {
