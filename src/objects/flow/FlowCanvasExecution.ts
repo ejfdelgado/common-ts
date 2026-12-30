@@ -111,7 +111,8 @@ export interface FlowEngineEvents {
     destinationNodeId: string;
     errorMessage: string;
   };
-  // The step changed the run state to finished
+  // The step changed the run state to finished or, while playing, found it
+  // finished, e.g. because its last waiting node was removed
   flowFinished: { time: number; endNodeIds: string[] };
   // A step ended; always the last event of a step
   stepFinished: {
@@ -127,6 +128,11 @@ export type FlowEngineEventName = keyof FlowEngineEvents;
 // (a flow that never ran) loads too
 export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
   Partial<Omit<FlowCanvasExecutionSpec, keyof FlowCanvasSpec>>;
+
+// The loop of a start(), with the timer of its next step
+interface FlowLoop {
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 export class FlowCanvasExecution
   extends FlowCanvas
@@ -161,7 +167,9 @@ export class FlowCanvasExecution
   // when it was last started or resumed (epoch millis), null while it is still
   private playedMillis = 0;
   private playingSince: number | null = null;
-  // Guards against overlapping execute() calls (e.g. from a timer)
+  // The loop that runs the steps while the state is PLAYING, null otherwise
+  private loop: FlowLoop | null = null;
+  // Guards against overlapping execute() calls (e.g. the loop and the app)
   private running = false;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
   // Two topics, with their own listeners, not part of the saved state: the
@@ -302,9 +310,8 @@ export class FlowCanvasExecution
       this.time = typeof spec.time == "number" ? spec.time : 0;
       this.model = structuredClone(spec.model ?? {});
       this.errors = structuredClone(spec.errors ?? []);
-      this.state = "STOP";
+      this.leavePlaying("STOP");
       this.playedMillis = 0;
-      this.playingSince = null;
     } catch (error) {
       Object.assign(this, previous);
       throw error;
@@ -484,10 +491,12 @@ export class FlowCanvasExecution
     return this.engineEvents.unsubscribe(name, listener);
   }
 
-  // One step of the flow. Call it repeatedly (e.g. from a timer or after the
-  // model changes). A call made while the previous one is still running is
-  // skipped, and so are the ones made while the flow is paused. Emits the
-  // engine events of the step (see FlowEngineEvents).
+  // One step of the flow. start() calls it in a loop. It can also be called
+  // directly, to run a flow step by step without start(), or to not wait for
+  // the next step of the loop (e.g. after the model changes). A call made while
+  // the previous one is still running is skipped, and so are the ones made
+  // while the flow is paused. Emits the engine events of the step (see
+  // FlowEngineEvents).
   async execute() {
     if (this.running || this.state == "PAUSED") {
       return;
@@ -522,9 +531,10 @@ export class FlowCanvasExecution
       const statuses = this.currentNodeIds;
       const candidates: FlowArrow[] = [];
       for (const status of statuses) {
-        const node = this.getNode(status.nodeId)!;
-        const kind = this.movingKind(node, status);
-        if (!kind) {
+        // Undefined if it was removed while the functions ran
+        const node = this.getNode(status.nodeId);
+        const kind = node ? this.movingKind(node, status) : null;
+        if (!node || !kind) {
           continue;
         }
         for (const arrowId of node.getArrowsOrigin()) {
@@ -585,11 +595,14 @@ export class FlowCanvasExecution
         this.engineEvents.emit("arrowTaken", arrow);
       }
       const runState = this.getRunState();
-      if (runState == "finished" && previousRunState != "finished") {
-        // Also if it was paused during this step: nothing is left to resume
-        if (this.state != "STOP") {
-          this.stopClock();
-          this.state = "FINISHED";
+      // Also if it was paused during this step: nothing is left to resume
+      const played = this.state != "STOP" && this.state != "FINISHED";
+      if (
+        runState == "finished" &&
+        (played || previousRunState != "finished")
+      ) {
+        if (played) {
+          this.leavePlaying("FINISHED");
         }
         this.engineEvents.emit("flowFinished", {
           time: this.time,
@@ -614,6 +627,7 @@ export class FlowCanvasExecution
         arrow.conditions,
         this.model,
         this.findFunction,
+        this,
       );
     } catch (error) {
       this.engineEvents.emit("arrowFailed", {
@@ -727,14 +741,26 @@ export class FlowCanvasExecution
     this.flowEvents.emit(name, data);
   }
 
-  // Plays the flow: starts its clock and lets execute() run steps. It runs no
-  // step itself: the app calls execute() when it needs to, e.g. from a timer.
+  // Plays the flow: starts its clock and a loop that calls execute() until the
+  // run finishes, or pause(), stop() or loadJson() is called. The first step
+  // runs right after this call, and each next one millisSleepBetweenExecutions
+  // after the previous one ended, so steps never overlap.
   // - paused: resumes the run and its clock where they were
   // - finished, stopped or without active nodes: starts a new run, see reset()
   // - otherwise, e.g. after loadJson(): continues from the active nodes, with
   //   the clock at 0
-  // Does nothing if it is already playing.
+  // It resolves once playing, not when the run ends: subscribe to the engine
+  // event flowFinished for that. A run that is waiting or stuck keeps playing,
+  // as a change of the model or the canvas can move it on.
+  // Does nothing if it is already playing; to change the sleep, pause it first.
+  // Rejects if the sleep is not a number of millis.
   async start(options: RunnerOptions): Promise<void> {
+    const sleep = options.millisSleepBetweenExecutions;
+    if (!Number.isFinite(sleep) || sleep < 0) {
+      throw new Error(
+        `millisSleepBetweenExecutions must be 0 or more, got ${sleep}`,
+      );
+    }
     if (this.state == "PLAYING") {
       return;
     }
@@ -742,6 +768,7 @@ export class FlowCanvasExecution
     const runState = this.getRunState();
     this.state = "PLAYING";
     this.playingSince = Date.now();
+    this.startLoop(sleep);
     if (!resumes) {
       this.playedMillis = 0;
       if (runState == "finished" || runState == "idle") {
@@ -750,27 +777,23 @@ export class FlowCanvasExecution
     }
   }
 
-  // Stops the clock and makes execute() skip its steps until start(). Does
-  // nothing if it is not playing. It doesn't wait for the step in progress,
-  // which runs to its end, so a function of the flow can call it.
+  // Stops the loop and the clock until start(). Does nothing if it is not
+  // playing. It doesn't wait for the step in progress, which runs to its end,
+  // so a function of the flow can call it.
   async pause(): Promise<void> {
-    if (this.state != "PLAYING") {
-      return;
+    if (this.state == "PLAYING") {
+      this.leavePlaying("PAUSED");
     }
-    this.stopClock();
-    this.state = "PAUSED";
   }
 
-  // Ends the run, whatever its state: no node is left active, so execute() has
-  // nothing to run, and the clock goes back to 0. The model is kept, and the
-  // errors too until start() begins a new run. As pause(), it doesn't wait for
-  // the step in progress: its functions run to their end, but it takes no
-  // more arrows.
+  // Ends the run, whatever its state: the loop stops, no node is left active
+  // and the clock goes back to 0. The model is kept, and the errors too until
+  // start() begins a new run. As pause(), it doesn't wait for the step in
+  // progress: its functions run to their end, but it takes no more arrows.
   async stop(): Promise<void> {
     this.currentNodeIds = [];
+    this.leavePlaying("STOP");
     this.playedMillis = 0;
-    this.playingSince = null;
-    this.state = "STOP";
   }
 
   // Time played since start(), without the time it was paused. It stays still
@@ -783,8 +806,27 @@ export class FlowCanvasExecution
     return this.playedMillis + Math.max(0, Date.now() - this.playingSince);
   }
 
-  private stopClock() {
+  // Runs steps until another loop starts or leavePlaying() ends this one,
+  // which can happen during a step
+  private startLoop(sleep: number) {
+    const loop: FlowLoop = {};
+    this.loop = loop;
+    const step = async () => {
+      await this.execute();
+      if (this.loop === loop) {
+        loop.timer = setTimeout(step, sleep);
+      }
+    };
+    loop.timer = setTimeout(step, 0);
+  }
+
+  // Every way out of PLAYING goes through here, so the loop and the clock
+  // never outlive it
+  private leavePlaying(state: StateRunType) {
+    clearTimeout(this.loop?.timer);
+    this.loop = null;
     this.playedMillis = this.getMillisFromStart();
     this.playingSince = null;
+    this.state = state;
   }
 }

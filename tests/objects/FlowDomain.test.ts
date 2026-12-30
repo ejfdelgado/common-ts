@@ -230,6 +230,7 @@ describe("FlowCanvasExecution function catalog", () => {
     expect(catalog.map((fun) => [fun.name, fun.domain])).toEqual([
       ["assign", "core"],
       ["getDate", "core"],
+      ["getMillisFromStart", "core"],
       ["increment", null],
       ["sum", "core"],
       ["emit", "core"],

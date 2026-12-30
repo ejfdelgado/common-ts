@@ -5,6 +5,7 @@ import type {
     DynamicVariableRef,
 } from './types/DynamicVariables.js';
 import type { FunctionLookup } from './functions/FunctionType.js';
+import type { SimpleStateRunner } from '../flow/types.js';
 import { ComparableFamily } from './types/family.js';
 
 // Exrtract to library
@@ -38,12 +39,23 @@ export function resolveDynamicVariable(ref: DynamicVariableRef | null | undefine
     return ref.constant;
 }
 
+// Runner of the functions evaluated without a flow, e.g. to preview a value in an editor:
+// as a stopped flow, its clock is at 0 and there is nothing to control
+const STOPPED_RUNNER: SimpleStateRunner = {
+    start: async () => {},
+    pause: async () => {},
+    stop: async () => {},
+    getMillisFromStart: () => 0,
+};
+
 // Like resolveDynamicVariable, and a FUN is run: its value is its first output. Nothing is
-// written in json. Rejects if the function is not found or fails.
+// written in json. Rejects if the function is not found or fails. runner is the flow that
+// needs the value; without it the function sees a stopped one.
 export async function resolveDynamicVariableAsync(
     ref: DynamicVariableRef | null | undefined,
     json: any,
     findFunction?: FunctionLookup,
+    runner: SimpleStateRunner = STOPPED_RUNNER,
 ): Promise<any> {
     if (ref?.type !== 'FUN') {
         return resolveDynamicVariable(ref, json);
@@ -53,8 +65,7 @@ export async function resolveDynamicVariableAsync(
     if (!func || !executor) {
         throw new Error(`No executor with name ${func?.name}`);
     }
-    const runnerMock: any = {};
-    return executor.evaluate(func, json, runnerMock, findFunction);
+    return executor.evaluate(func, json, runner, findFunction);
 }
 
 // Evaluates "a <type> b" against json, using the comparable of a's data type.
@@ -78,12 +89,13 @@ export async function evaluateConditionAsync(
     condition: ConditionDataType | null | undefined,
     json: any,
     findFunction?: FunctionLookup,
+    runner?: SimpleStateRunner,
 ): Promise<boolean> {
     if (!condition) {
         return false;
     }
-    const a = await resolveDynamicVariableAsync(condition.a, json, findFunction);
-    const b = await resolveDynamicVariableAsync(condition.b, json, findFunction);
+    const a = await resolveDynamicVariableAsync(condition.a, json, findFunction, runner);
+    const b = await resolveDynamicVariableAsync(condition.b, json, findFunction, runner);
     return compareValues(a, condition, b);
 }
 
@@ -121,11 +133,12 @@ export async function evaluateCompositeConditionAsync(
     node: CompositeConditionDataType | null | undefined,
     json: any,
     findFunction?: FunctionLookup,
+    runner?: SimpleStateRunner,
 ): Promise<boolean> {
     const walk = walkCondition(node);
     let step = walk.next();
     while (!step.done) {
-        step = walk.next(await evaluateConditionAsync(step.value, json, findFunction));
+        step = walk.next(await evaluateConditionAsync(step.value, json, findFunction, runner));
     }
     return step.value;
 }

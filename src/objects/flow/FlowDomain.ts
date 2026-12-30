@@ -5,6 +5,7 @@ import type {
 import { FunAssign } from "../variables/functions/miscelaneous/FunAssign.js";
 import { FunEmit } from "../variables/functions/miscelaneous/FunEmit.js";
 import { FunGetDate } from "../variables/functions/miscelaneous/FunGetDate.js";
+import { FunGetMillisFromStart } from "../variables/functions/miscelaneous/FunGetMillisFromStart.js";
 import { FunIncrement } from "../variables/functions/miscelaneous/FunIncrement.js";
 import { FunSum } from "../variables/functions/miscelaneous/FunSum.js";
 import type { FlowCanvasExecution } from "./FlowCanvasExecution.js";
@@ -43,6 +44,7 @@ export function coreDomain(canvas: FlowCanvasExecution): FlowDomain {
     functions: [
       new FunAssign(),
       new FunGetDate(),
+      new FunGetMillisFromStart(),
       new FunIncrement(),
       new FunSum(),
       new FunEmit(canvas),

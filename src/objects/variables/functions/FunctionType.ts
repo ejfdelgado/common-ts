@@ -144,6 +144,7 @@ export abstract class FunctionExecutor {
         input.source,
         model,
         findFunction,
+        runner,
       );
       inputs.push({
         ...input,
