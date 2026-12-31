@@ -912,6 +912,23 @@ describe("FlowCanvasExecution run state", () => {
     expect(finished).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { removed: ["alone"], left: [nodeStatus("loop", false, 0)], state: "running" },
+    // It doesn't begin again from the start nodes
+    { removed: ["alone", "loop"], left: [], state: "idle" },
+  ])("can be loaded if it was saved after removing $removed", async ({ removed, left, state }) => {
+    const canvas = await loadFlow("flow002.json", withAlone);
+    for (const id of removed) {
+      await canvas.removeNode(id);
+    }
+    const saved = canvas.getJson();
+    expect(saved.currentNodeIds).toEqual(left);
+    const restored = new FlowCanvasExecution();
+    await restored.loadJson(saved);
+    expect(restored.currentNodeIds).toEqual(left);
+    expect(restored.getRunState()).toBe(state);
+  });
+
   it("keeps isEnd when saved and loaded", async () => {
     const canvas = await loadFlow("flow002.json");
     const saved = JSON.parse(JSON.stringify(canvas.getJson()));

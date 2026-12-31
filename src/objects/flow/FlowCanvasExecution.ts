@@ -191,10 +191,16 @@ export class FlowCanvasExecution
     return {
       ...original,
       time: this.time,
-      currentNodeIds: structuredClone(this.currentNodeIds),
+      currentNodeIds: structuredClone(this.savedStatuses()),
       model: structuredClone(this.model),
       errors: structuredClone(this.errors),
     };
+  }
+
+  // The statuses to save. The one of a removed node, which is there until the
+  // next step, couldn't be loaded.
+  private savedStatuses(): FlowNodeStatus[] {
+    return this.currentNodeIds.filter((status) => this.getNode(status.nodeId));
   }
 
   // Replaces the canvas and its run state. Node types must already be
@@ -252,10 +258,7 @@ export class FlowCanvasExecution
       state: this.state,
       millisFromStart: this.getMillisFromStart(),
       time: this.time,
-      // The status of a removed node couldn't be loaded
-      currentNodeIds: this.currentNodeIds.filter((status) =>
-        this.getNode(status.nodeId),
-      ),
+      currentNodeIds: this.savedStatuses(),
       errors: this.errors,
       executionIds: this.listExecutionIds(),
       lastExecutionId: this.lastId,
