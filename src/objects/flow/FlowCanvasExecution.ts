@@ -822,4 +822,44 @@ export class FlowCanvasExecution
     this.state = state;
     return changed;
   }
+
+  getExecutionContextPath(executionId:number, path?: string) {
+    if (typeof path == "string") {
+      return `internal.exec${executionId}.${path}`;
+    } else {
+      return `internal.exec${executionId}`;
+    }
+  }
+  
+  getFunctionContextPath(functionId:number, path?: string) {
+    if (typeof path == "string") {
+      return `internal.fun${functionId}.${path}`;
+    } else {
+      return `internal.fun${functionId}`;
+    }
+  }
+
+  readExecutionContextPath(executionId:number, path: string): any {
+    const completePath = this.getExecutionContextPath(executionId, path);
+  }
+
+  writeExecutionContextPath(executionId:number, path: string, val: any): void {
+    const completePath = this.getExecutionContextPath(executionId, path);
+  }
+
+  destroyExecutionContextPath(executionId:number): void {
+    const completePath = this.getExecutionContextPath(executionId);
+  }
+
+  readFunctionContextPath(functionId:number, path: string): any {
+    const completePath = this.getFunctionContextPath(functionId, path);
+  }
+
+  writeFunctionContextPath(functionId:number, path: string, val: any): void {
+    const completePath = this.getFunctionContextPath(functionId, path);
+  }
+
+  destroyFunctionContextPath(functionId:number): void {
+    const completePath = this.getFunctionContextPath(functionId);
+  }
 }

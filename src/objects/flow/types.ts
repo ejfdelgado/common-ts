@@ -148,6 +148,12 @@ export interface SimpleStateRunner {
     name: K,
     listener: FlowEventListener<StateRunEventData, K>,
   ): () => void;
+  readExecutionContextPath(executionId:number, path: string): any;
+  writeExecutionContextPath(executionId:number, path: string, val: any): void;
+  destroyExecutionContextPath(executionId:number): void;
+  readFunctionContextPath(functionId:number, path: string): any;
+  writeFunctionContextPath(functionId:number, path: string, val: any): void;
+  destroyFunctionContextPath(functionId:number): void;
 }
 
 // ---- Execution ----
