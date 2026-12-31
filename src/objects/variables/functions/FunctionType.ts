@@ -77,19 +77,39 @@ export function matchesValueType(
 }
 
 export abstract class FunctionExecutor {
-  abstract internalExecute(data: any, runner: SimpleStateRunner): Promise<any>;
+  // executionId identifies the run of the node, or the evaluation of the arrow,
+  // that calls the function: it is the same while the node fails or the arrow
+  // is false. functionId is executionId followed by the place of the function
+  // in that node or arrow (e.g. "7.0", or "7.0.a.1"), so each function has its
+  // own, the same each time it is called with that executionId. Without a flow
+  // executionId is 0.
+  abstract internalExecute(
+    data: any,
+    runner: SimpleStateRunner,
+    executionId: number,
+    functionId: string,
+  ): Promise<any>;
 
   abstract getFunctionSpec(): FunctionType;
 
   // Runs the function and writes its outputs in the model. findFunction is
-  // only needed when an input is a FUN.
+  // only needed when an input is a FUN. For the ids see internalExecute.
   async execute(
     spec: FunctionType,
     model: any,
     runner: SimpleStateRunner,
     findFunction?: FunctionLookup,
+    executionId: number = 0,
+    functionId: string = `${executionId}`,
   ): Promise<void> {
-    const response = await this.run(spec, model, runner, findFunction);
+    const response = await this.run(
+      spec,
+      model,
+      runner,
+      findFunction,
+      executionId,
+      functionId,
+    );
     spec.outputs.forEach((detail) => {
       const { name, source } = detail;
       // Only a VAR with a path can receive a value, a CONS output is ignored
@@ -105,12 +125,14 @@ export abstract class FunctionExecutor {
   // Runs the function as a value: returns its first output, and writes nothing
   // in the model. It is the first one of spec.outputs, or of
   // getFunctionSpec() when spec has none. Throws if the function has no
-  // outputs.
+  // outputs. For the ids see internalExecute.
   async evaluate(
     spec: FunctionType,
     model: any,
     runner: SimpleStateRunner,
     findFunction?: FunctionLookup,
+    executionId: number = 0,
+    functionId: string = `${executionId}`,
   ): Promise<any> {
     const output = this.valueOutput(spec);
     if (output === undefined) {
@@ -118,7 +140,14 @@ export abstract class FunctionExecutor {
         `${spec.name} has no outputs, so it can't be used as a value`,
       );
     }
-    const response = await this.run(spec, model, runner, findFunction);
+    const response = await this.run(
+      spec,
+      model,
+      runner,
+      findFunction,
+      executionId,
+      functionId,
+    );
     return response?.[output];
   }
 
@@ -127,15 +156,18 @@ export abstract class FunctionExecutor {
     return (spec.outputs?.[0] ?? this.getFunctionSpec().outputs[0])?.name;
   }
 
-  // The FUN inputs are run first, in order, and passed on as constants
+  // The FUN inputs are run first, in order, and passed on as constants. Their
+  // function ids are the one of this function followed by the input's index.
   private async run(
     spec: FunctionType,
     model: any,
     runner: SimpleStateRunner,
-    findFunction?: FunctionLookup,
+    findFunction: FunctionLookup | undefined,
+    executionId: number,
+    functionId: string,
   ): Promise<any> {
     const inputs: FunConnectorType[] = [];
-    for (const input of spec.inputs) {
+    for (const [i, input] of spec.inputs.entries()) {
       if (input.source?.type !== "FUN") {
         inputs.push(input);
         continue;
@@ -145,6 +177,8 @@ export abstract class FunctionExecutor {
         model,
         findFunction,
         runner,
+        executionId,
+        `${functionId}.${i}`,
       );
       inputs.push({
         ...input,
@@ -156,7 +190,7 @@ export abstract class FunctionExecutor {
       model,
     );
     this.prepareInputs(inputModel);
-    return this.internalExecute(inputModel, runner);
+    return this.internalExecute(inputModel, runner, executionId, functionId);
   }
 
   // Applies the contract of the inputs of getFunctionSpec(), so

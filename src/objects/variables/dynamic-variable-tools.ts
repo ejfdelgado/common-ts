@@ -51,12 +51,15 @@ const STOPPED_RUNNER: SimpleStateRunner = {
 
 // Like resolveDynamicVariable, and a FUN is run: its value is its first output. Nothing is
 // written in json. Rejects if the function is not found or fails. runner is the flow that
-// needs the value; without it the function sees a stopped one.
+// needs the value; without it the function sees a stopped one. executionId and functionId
+// are the ids the function gets, see FunctionExecutor.internalExecute.
 export async function resolveDynamicVariableAsync(
     ref: DynamicVariableRef | null | undefined,
     json: any,
     findFunction?: FunctionLookup,
     runner: SimpleStateRunner = STOPPED_RUNNER,
+    executionId: number = 0,
+    functionId: string = `${executionId}`,
 ): Promise<any> {
     if (ref?.type !== 'FUN') {
         return resolveDynamicVariable(ref, json);
@@ -66,7 +69,7 @@ export async function resolveDynamicVariableAsync(
     if (!func || !executor) {
         throw new Error(`No executor with name ${func?.name}`);
     }
-    return executor.evaluate(func, json, runner, findFunction);
+    return executor.evaluate(func, json, runner, findFunction, executionId, functionId);
 }
 
 // Evaluates "a <type> b" against json, using the comparable of a's data type.
@@ -85,18 +88,25 @@ export function evaluateCondition(condition: ConditionDataType | null | undefine
 }
 
 // Like evaluateCondition, and runs the functions of the condition. Rejects if one is not
-// found or fails, so a failure is never taken as a result.
+// found or fails, so a failure is never taken as a result. The function ids of its sides are
+// conditionId followed by ".a" and ".b".
 export async function evaluateConditionAsync(
     condition: ConditionDataType | null | undefined,
     json: any,
     findFunction?: FunctionLookup,
     runner?: SimpleStateRunner,
+    executionId: number = 0,
+    conditionId: string = `${executionId}`,
 ): Promise<boolean> {
     if (!condition) {
         return false;
     }
-    const a = await resolveDynamicVariableAsync(condition.a, json, findFunction, runner);
-    const b = await resolveDynamicVariableAsync(condition.b, json, findFunction, runner);
+    const a = await resolveDynamicVariableAsync(
+        condition.a, json, findFunction, runner, executionId, `${conditionId}.a`,
+    );
+    const b = await resolveDynamicVariableAsync(
+        condition.b, json, findFunction, runner, executionId, `${conditionId}.b`,
+    );
     return compareValues(a, condition, b);
 }
 
@@ -119,10 +129,10 @@ function compareValues(a: any, condition: ConditionDataType, b: any): boolean {
 // A missing node, an unknown kind or a group with an unknown operator is false.
 // A leaf with a FUN is false: use evaluateCompositeConditionAsync.
 export function evaluateCompositeCondition(node: CompositeConditionDataType | null | undefined, json: any): boolean {
-    const walk = walkCondition(node);
+    const walk = walkCondition(node, '');
     let step = walk.next();
     while (!step.done) {
-        step = walk.next(evaluateCondition(step.value, json));
+        step = walk.next(evaluateCondition(step.value.leaf, json));
     }
     return step.value;
 }
@@ -130,37 +140,44 @@ export function evaluateCompositeCondition(node: CompositeConditionDataType | nu
 // Like evaluateCompositeCondition, and runs the functions of the leaves, one after the
 // other. The ones of a leaf that isn't needed for the result don't run, so in
 // "a AND f() > 1" f only runs when a is true. Rejects if a function is not found or fails.
+// executionId identifies this evaluation. Each function gets it, and an id of its own made
+// of it and the place of the function in the tree, so it doesn't depend on which ones run.
 export async function evaluateCompositeConditionAsync(
     node: CompositeConditionDataType | null | undefined,
     json: any,
     findFunction?: FunctionLookup,
     runner?: SimpleStateRunner,
+    executionId: number = 0,
 ): Promise<boolean> {
-    const walk = walkCondition(node);
+    const walk = walkCondition(node, `${executionId}`);
     let step = walk.next();
     while (!step.done) {
-        step = walk.next(await evaluateConditionAsync(step.value, json, findFunction, runner));
+        const { leaf, id } = step.value;
+        step = walk.next(
+            await evaluateConditionAsync(leaf, json, findFunction, runner, executionId, id),
+        );
     }
     return step.value;
 }
 
 // The logic of a tree, without evaluating its leaves: yields each leaf needed for the
-// result, takes its result back, and returns the result of the tree
-type ConditionWalk = Generator<ConditionDataType, boolean, boolean>;
+// result, takes its result back, and returns the result of the tree. The id of a leaf is
+// the one of the root followed by its index in each group, e.g. "7.0.2".
+type ConditionWalk = Generator<{ leaf: ConditionDataType; id: string }, boolean, boolean>;
 
-function* walkCondition(node: CompositeConditionDataType | null | undefined): ConditionWalk {
+function* walkCondition(node: CompositeConditionDataType | null | undefined, id: string): ConditionWalk {
     if (!node) {
         return false;
     }
     switch (node.kind) {
         case 'LEAF':
-            return yield node;
+            return yield { leaf: node, id };
         case 'GROUP': {
             const list = node.list ?? [];
             if (list.some((item, i) => i > 0 && !isGroupOperator(item?.operator))) {
                 return false;
             }
-            const result = yield* walkGroupList(list);
+            const result = yield* walkGroupList(list, id);
             return node.negated ? !result : result;
         }
         default:
@@ -175,7 +192,7 @@ function isGroupOperator(operator: unknown): boolean {
 // "a AND b OR c AND d" as "(a AND b) OR (c AND d)": the list is split by OR into runs of
 // items joined by AND. Items of a run already false are skipped, and the first true run
 // returns true without evaluating the rest.
-function* walkGroupList(list: CompositeConditionDataType[]): ConditionWalk {
+function* walkGroupList(list: CompositeConditionDataType[], id: string): ConditionWalk {
     // Result of the current run of items joined by AND
     let run = true;
     for (let i = 0; i < list.length; i++) {
@@ -187,7 +204,7 @@ function* walkGroupList(list: CompositeConditionDataType[]): ConditionWalk {
             run = true;
         }
         if (run) {
-            run = yield* walkCondition(item);
+            run = yield* walkCondition(item, `${id}.${i}`);
         }
     }
     return run;

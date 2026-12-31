@@ -10,7 +10,12 @@ export class FunEmit extends FunctionExecutor {
 
   // Throws when name is not a non-empty string, so a flow with a missing
   // event name fails the node instead of emitting a nameless event
-  async internalExecute(data: any, runner: SimpleStateRunner): Promise<any> {
+  async internalExecute(
+    data: any,
+    runner: SimpleStateRunner,
+    executionId: number,
+    functionId: string,
+  ): Promise<any> {
     const name = data.name;
     if (typeof name != "string" || !name) {
       throw new Error(`emit needs a non-empty name, got ${JSON.stringify(name)}`);

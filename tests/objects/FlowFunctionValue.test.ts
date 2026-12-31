@@ -286,6 +286,143 @@ describe("FlowCanvasExecution functions in the inputs of a node", () => {
   });
 });
 
+// The two ids each function is called with
+describe("ids of the functions", () => {
+  // Returns its input "value", and keeps the ids of each call by its input
+  // "tag". Its first `failures` calls fail.
+  class FunProbe extends FunctionExecutor {
+    calls: { tag: string; executionId: number; functionId: string }[] = [];
+    failures = 0;
+
+    async internalExecute(
+      data: any,
+      _runner: any,
+      executionId: number,
+      functionId: string,
+    ): Promise<any> {
+      this.calls.push({ tag: data.tag, executionId, functionId });
+      if (this.failures > 0) {
+        this.failures--;
+        throw new Error("probe failed");
+      }
+      return { out: data.value };
+    }
+
+    getFunctionSpec(): FunctionType {
+      return {
+        name: "probe",
+        inputs: [
+          { name: "tag", source: c(null) },
+          { name: "value", source: c(null) },
+        ],
+        outputs: [{ name: "out", source: c(null) }],
+      };
+    }
+
+    // The calls since the last time it was called
+    take() {
+      return this.calls.splice(0);
+    }
+  }
+
+  const probe = (tag: string, value: DynamicVariableRef) =>
+    f("probe", { tag: c(tag), value });
+
+  async function probed(conditions: CompositeConditionDataType, model: any, executions: FunctionType[] = []) {
+    const { canvas } = await twoNodes(conditions, model, executions);
+    const fun = new FunProbe();
+    canvas.registerFunctionExecutor(fun);
+    return { canvas, fun };
+  }
+
+  it("are different for each function of a node, and the same on a retry", async () => {
+    const first = probe("first", probe("nested", c(1))).func!;
+    const second = probe("second", c(2)).func!;
+    const { canvas, fun } = await probed(group(leaf(c(1), "==", c(2))), {}, [first, second]);
+    // "nested" fails, so the next try calls it again
+    fun.failures = 1;
+    await canvas.execute();
+    const [failed] = fun.take();
+    canvas.currentNodeIds[0]!.retryAt = 0;
+    await canvas.execute();
+
+    const id = failed!.executionId;
+    expect(id).toBeGreaterThan(0);
+    expect(failed).toEqual({ tag: "nested", executionId: id, functionId: `${id}.0.1` });
+    expect(fun.take()).toEqual([
+      { tag: "nested", executionId: id, functionId: `${id}.0.1` },
+      { tag: "first", executionId: id, functionId: `${id}.0` },
+      { tag: "second", executionId: id, functionId: `${id}.1` },
+    ]);
+  });
+
+  it("are different for each function of an arrow, whichever of them run", async () => {
+    // guard == true AND a == b AND (c(nested) == true)
+    const { canvas, fun } = await probed(
+      group(
+        leaf(probe("guard", v("guard")), "==", c(true)),
+        leaf(probe("a", c(1)), "==", probe("b", c(1))),
+        group(leaf(probe("c", probe("nested", v("open"))), "==", c(true))),
+      ),
+      { guard: true, open: false },
+    );
+    await canvas.execute();
+    const all = fun.take();
+    const id = all[0]!.executionId;
+    expect(all).toEqual([
+      { tag: "guard", executionId: id, functionId: `${id}.0.a` },
+      { tag: "a", executionId: id, functionId: `${id}.1.a` },
+      { tag: "b", executionId: id, functionId: `${id}.1.b` },
+      { tag: "nested", executionId: id, functionId: `${id}.2.0.a.1` },
+      { tag: "c", executionId: id, functionId: `${id}.2.0.a` },
+    ]);
+
+    // Only the first one runs, and then all of them again: same ids
+    canvas.model.guard = false;
+    await canvas.execute();
+    expect(fun.take()).toEqual(all.slice(0, 1));
+    canvas.model.guard = true;
+    canvas.model.open = true;
+    await canvas.execute();
+    expect(fun.take()).toEqual(all);
+    expect(activeIds(canvas)).toEqual(["b"]);
+
+    // The arrow was true: new ids on another run
+    await canvas.reset();
+    await canvas.execute();
+    const next = fun.take();
+    expect(next.map((call) => call.tag)).toEqual(all.map((call) => call.tag));
+    expect(next[0]!.executionId).not.toBe(id);
+    const functionIds = [...all, ...next].map((call) => call.functionId);
+    expect(new Set(functionIds).size).toBe(functionIds.length);
+  });
+
+  it("are different for a function of a node and one of its arrow", async () => {
+    const { canvas, fun } = await probed(
+      leaf(probe("arrow", c(1)), "==", c(1)),
+      {},
+      [probe("node", c(1)).func!],
+    );
+    await canvas.execute();
+    const [node, arrow] = fun.take();
+    expect([node!.tag, arrow!.tag]).toEqual(["node", "arrow"]);
+    expect(node!.executionId).not.toBe(arrow!.executionId);
+    expect(node!.functionId).not.toBe(arrow!.functionId);
+  });
+
+  it("start from 0 without a flow", async () => {
+    const fun = new FunProbe();
+    const findProbe = () => fun;
+    await resolveDynamicVariableAsync(probe("outer", probe("nested", c(1))), {}, findProbe);
+    await evaluateCompositeConditionAsync(leaf(probe("a", c(1)), "==", c(1)), {}, findProbe);
+    expect(fun.take()).toEqual([
+      { tag: "nested", executionId: 0, functionId: "0.1" },
+      { tag: "outer", executionId: 0, functionId: "0" },
+      { tag: "a", executionId: 0, functionId: "0.a" },
+    ]);
+  });
+});
+
 describe("FlowCanvasExecution validate functions used as values", () => {
   it("accepts valid ones, also as a required input", async () => {
     const nested = f("score", { amount: f("score", { amount: c(1) }) });

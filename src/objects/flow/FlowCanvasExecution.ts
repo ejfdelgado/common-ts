@@ -600,6 +600,7 @@ export class FlowCanvasExecution
         this.model,
         this.findFunction,
         this,
+        id,
       );
     } catch (error) {
       this.engineEvents.emit("arrowFailed", {
@@ -688,7 +689,14 @@ export class FlowCanvasExecution
       if (!executor) {
         throw new Error(`No executor with name ${element.name}`);
       }
-      await executor.execute(element, this.model, this, this.findFunction);
+      await executor.execute(
+        element,
+        this.model,
+        this,
+        this.findFunction,
+        executionId,
+        `${executionId}.${i}`,
+      );
       status.nextExecution = i + 1;
     }
   }
