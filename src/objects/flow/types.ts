@@ -122,7 +122,12 @@ export type StateRunType = "STOP" | "PLAYING" | "PAUSED" | "FINISHED";
 //   that doesn't change it, e.g. pause() while stopped, has no event.
 // - EXECUTE_START, EXECUTE_END: a step begins, and is over. A run that finishes
 //   by itself has no STOP: its last EXECUTE_END has the state FINISHED.
-export type StateRunEvents = "START" | "PAUSE" | "STOP" | "EXECUTE_START" | "EXECUTE_END";
+export type StateRunEvents =
+  | "START"
+  | "PAUSE"
+  | "STOP"
+  | "EXECUTE_START"
+  | "EXECUTE_END";
 
 // The runner when an event happened
 export interface StateRunEventData {
@@ -148,12 +153,12 @@ export interface SimpleStateRunner {
     name: K,
     listener: FlowEventListener<StateRunEventData, K>,
   ): () => void;
-  readExecutionContextPath(executionId:number, path: string): any;
-  writeExecutionContextPath(executionId:number, path: string, val: any): void;
-  destroyExecutionContextPath(executionId:number): void;
-  readFunctionContextPath(functionId:number, path: string): any;
-  writeFunctionContextPath(functionId:number, path: string, val: any): void;
-  destroyFunctionContextPath(functionId:number): void;
+  readExecutionContextPath(executionId: number, path: string): any;
+  writeExecutionContextPath(executionId: number, path: string, val: any): void;
+  destroyExecutionContextPath(executionId: number): void;
+  readFunctionContextPath(functionId: string, path: string): any;
+  writeFunctionContextPath(functionId: string, path: string, val: any): void;
+  destroyFunctionContextPath(functionId: string): void;
 }
 
 // ---- Execution ----
@@ -344,4 +349,7 @@ export interface FlowValidationProblem {
   connector?: string;
 }
 
-export type ProblemPlace = Omit<FlowValidationProblem, "severity" | "code" | "message">;
+export type ProblemPlace = Omit<
+  FlowValidationProblem,
+  "severity" | "code" | "message"
+>;

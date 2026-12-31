@@ -492,10 +492,7 @@ export class FlowCanvasExecution
       }
       const results = await Promise.all(
         candidates.map(async (arrow) => {
-          const isTrue = await this.isArrowTrue(
-            arrow,
-            this.currentId(arrow),
-          );
+          const isTrue = await this.isArrowTrue(arrow, this.currentId(arrow));
           if (isTrue) {
             // Its next evaluation gets a new id
             this.currentIds.delete(arrow);
@@ -823,43 +820,43 @@ export class FlowCanvasExecution
     return changed;
   }
 
-  getExecutionContextPath(executionId:number, path?: string) {
+  getExecutionContextPath(executionId: number, path?: string) {
     if (typeof path == "string") {
       return `internal.exec${executionId}.${path}`;
     } else {
       return `internal.exec${executionId}`;
     }
   }
-  
-  getFunctionContextPath(functionId:number, path?: string) {
+
+  getFunctionContextPath(functionId: string, path?: string) {
     if (typeof path == "string") {
-      return `internal.fun${functionId}.${path}`;
+      return `internal.fun${functionId.replace(/\./ig, "_")}.${path}`;
     } else {
-      return `internal.fun${functionId}`;
+      return `internal.fun${functionId.replace(/\./ig, "_")}`;
     }
   }
 
-  readExecutionContextPath(executionId:number, path: string): any {
+  readExecutionContextPath(executionId: number, path: string): any {
     const completePath = this.getExecutionContextPath(executionId, path);
   }
 
-  writeExecutionContextPath(executionId:number, path: string, val: any): void {
+  writeExecutionContextPath(executionId: number, path: string, val: any): void {
     const completePath = this.getExecutionContextPath(executionId, path);
   }
 
-  destroyExecutionContextPath(executionId:number): void {
+  destroyExecutionContextPath(executionId: number): void {
     const completePath = this.getExecutionContextPath(executionId);
   }
 
-  readFunctionContextPath(functionId:number, path: string): any {
+  readFunctionContextPath(functionId: string, path: string): any {
     const completePath = this.getFunctionContextPath(functionId, path);
   }
 
-  writeFunctionContextPath(functionId:number, path: string, val: any): void {
+  writeFunctionContextPath(functionId: string, path: string, val: any): void {
     const completePath = this.getFunctionContextPath(functionId, path);
   }
 
-  destroyFunctionContextPath(functionId:number): void {
+  destroyFunctionContextPath(functionId: string): void {
     const completePath = this.getFunctionContextPath(functionId);
   }
 }
