@@ -1033,6 +1033,77 @@ describe("FlowCanvasExecution arrow evaluation ids", () => {
   });
 });
 
+// The id each node is run with
+describe("FlowCanvasExecution node execution ids", () => {
+  // The ids given to each node, in order, one per try
+  function recordIds(canvas: FlowCanvasExecution): Record<string, number[]> {
+    const ids: Record<string, number[]> = {};
+    const original = (canvas as any).executeNode.bind(canvas);
+    vi.spyOn(canvas as any, "executeNode").mockImplementation(
+      (node: any, status: any, executionId: any) => {
+        (ids[node.id] ??= []).push(executionId);
+        return original(node, status, executionId);
+      },
+    );
+    return ids;
+  }
+
+  it("keeps the id while the node fails, and changes it once it ran", async () => {
+    const canvas = await loadFlow("flow002.json", withNotify);
+    canvas.registerFunctionExecutor(new FunNotify(2));
+    const ids = recordIds(canvas);
+    while (canvas.getRunState() != "finished") {
+      await retryStep(canvas);
+    }
+    // "loop" fails twice before its first success, and then runs twice more
+    const loop = ids["loop"]!;
+    expect(loop).toHaveLength(5);
+    expect(new Set(loop.slice(0, 3)).size).toBe(1);
+    expect(new Set(loop.slice(2)).size).toBe(3);
+  });
+
+  it("changes the id of a dead node that is activated again", async () => {
+    const canvas = await loadFlow("flow002.json", withNotify);
+    const tries = FlowCanvasExecution.MAX_TRIES;
+    canvas.registerFunctionExecutor(new FunNotify(Infinity));
+    const ids = recordIds(canvas);
+    for (let i = 0; i < tries; i++) {
+      await retryStep(canvas);
+    }
+    expect(canvas.getRunState()).toBe("stuck");
+    await canvas.reset();
+    await canvas.execute();
+
+    const loop = ids["loop"]!;
+    expect(loop).toHaveLength(tries + 1);
+    expect(new Set(loop.slice(0, tries)).size).toBe(1);
+    expect(loop[tries]).not.toBe(loop[0]);
+  });
+
+  it("never gives the same id to two nodes, nor to a node and an arrow", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const ids = recordIds(canvas);
+    const arrowIds = new Set<number>();
+    const original = (canvas as any).isArrowTrue.bind(canvas);
+    vi.spyOn(canvas as any, "isArrowTrue").mockImplementation(
+      (arrow: any, id: any) => {
+        arrowIds.add(id);
+        return original(arrow, id);
+      },
+    );
+    while (canvas.getRunState() != "finished") {
+      await canvas.execute();
+    }
+    // Every node succeeds on its first try, so no id repeats
+    const nodeIds = Object.values(ids).flat();
+    expect(Object.keys(ids).sort()).toEqual(["done", "loop"]);
+    expect(nodeIds.every((id) => typeof id == "number")).toBe(true);
+    expect(new Set(nodeIds).size).toBe(nodeIds.length);
+    expect(arrowIds.size).toBeGreaterThan(0);
+    expect(nodeIds.filter((id) => arrowIds.has(id))).toEqual([]);
+  });
+});
+
 // A node that keeps failing waits longer before each try and, once it dies,
 // its onError arrows take the run elsewhere
 describe("FlowCanvasExecution failures", () => {

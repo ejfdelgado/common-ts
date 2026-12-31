@@ -70,10 +70,10 @@ export class FlowCanvasExecution
   private loop: FlowLoop | null = null;
   // Guards against overlapping execute() calls (e.g. the loop and the app)
   private running = false;
-  // Id of the current evaluations of each arrow, see evaluationId(). Not part
-  // of the saved state. By arrow object, so removed arrows don't pile up.
-  private evaluationIds = new WeakMap<FlowArrow, number>();
-  private lastEvaluationId = 0;
+  // Current id of each node and arrow, see currentId(). Not part of the saved
+  // state. By object, so the removed ones don't pile up.
+  private currentIds = new WeakMap<FlowNode | FlowArrow, number>();
+  private lastId = 0;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
   // Three topics, with their own listeners, not part of the saved state: the
   // events of the flow (its "emit" functions), the events of the engine, and
@@ -285,13 +285,17 @@ export class FlowCanvasExecution
   }
 
   // Status of a node that is activated now: it runs on the next step, from its
-  // first function. Its outgoing arrows get new evaluation ids, so nothing
+  // first function. The node and its outgoing arrows get new ids, so nothing
   // kept by id (e.g. when a sleep began) goes on from its last activation.
   private activate(nodeId: string): FlowNodeStatus {
-    for (const arrowId of this.getNode(nodeId)?.getArrowsOrigin() ?? []) {
-      const arrow = this.getArrow(arrowId);
-      if (arrow) {
-        this.evaluationIds.delete(arrow);
+    const node = this.getNode(nodeId);
+    if (node) {
+      this.currentIds.delete(node);
+      for (const arrowId of node.getArrowsOrigin()) {
+        const arrow = this.getArrow(arrowId);
+        if (arrow) {
+          this.currentIds.delete(arrow);
+        }
       }
     }
     return {
@@ -462,7 +466,7 @@ export class FlowCanvasExecution
         pending.map((status) => {
           // Undefined if a listener removed it while the previous ones started
           const node = this.getNode(status.nodeId);
-          return node && this.runNode(node, status);
+          return node && this.runNode(node, status, this.currentId(node));
         }),
       );
 
@@ -490,11 +494,11 @@ export class FlowCanvasExecution
         candidates.map(async (arrow) => {
           const isTrue = await this.isArrowTrue(
             arrow,
-            this.evaluationId(arrow),
+            this.currentId(arrow),
           );
           if (isTrue) {
             // Its next evaluation gets a new id
-            this.evaluationIds.delete(arrow);
+            this.currentIds.delete(arrow);
           }
           return isTrue;
         }),
@@ -572,15 +576,17 @@ export class FlowCanvasExecution
     }
   }
 
-  // Number that identifies the evaluations of an arrow while its node waits:
-  // it is the same each time the arrow is false, and a new one after it was
-  // true or its origin node was activated again. No two arrows of the canvas
-  // share one, and they are never used again.
-  private evaluationId(arrow: FlowArrow): number {
-    let id = this.evaluationIds.get(arrow);
+  // Number that identifies the tries of a node, or the evaluations of an
+  // arrow, until it succeeds: it is the same each time the node fails or the
+  // arrow is false, and a new one after the node ran or the arrow was true.
+  // Both also get a new one when the node (the origin of the arrow) is
+  // activated again. No two nodes or arrows of the canvas share one, and they
+  // are never used again.
+  private currentId(item: FlowNode | FlowArrow): number {
+    let id = this.currentIds.get(item);
     if (id === undefined) {
-      id = ++this.lastEvaluationId;
-      this.evaluationIds.set(arrow, id);
+      id = ++this.lastId;
+      this.currentIds.set(item, id);
     }
     return id;
   }
@@ -609,7 +615,11 @@ export class FlowCanvasExecution
 
   // Never rejects, so Promise.all always waits for every node. The events are
   // emitted outside the try, so a listener can't turn a success into a failure.
-  private async runNode(node: FlowNode, status: FlowNodeStatus) {
+  private async runNode(
+    node: FlowNode,
+    status: FlowNodeStatus,
+    executionId: number,
+  ) {
     this.engineEvents.emit("nodeStarted", {
       nodeId: node.id,
       retryCounter: status.retryCounter,
@@ -617,7 +627,7 @@ export class FlowCanvasExecution
     });
     let errorMessage: string | null = null;
     try {
-      await this.executeNode(node, status);
+      await this.executeNode(node, status, executionId);
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : String(error);
     }
@@ -625,6 +635,8 @@ export class FlowCanvasExecution
       status.executed = true;
       status.nextExecution = 0;
       status.retryAt = 0;
+      // Its next run gets a new id
+      this.currentIds.delete(node);
       this.engineEvents.emit("nodeFinished", { nodeId: node.id });
       return;
     }
@@ -667,6 +679,7 @@ export class FlowCanvasExecution
   private async executeNode(
     node: FlowNode,
     status: FlowNodeStatus,
+    executionId: number,
   ): Promise<void> {
     const executions = node.executions;
     for (let i = status.nextExecution; i < executions.length; i++) {
