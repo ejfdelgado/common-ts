@@ -909,6 +909,130 @@ describe("FlowCanvasExecution run state", () => {
   });
 });
 
+// The id each arrow is evaluated with
+describe("FlowCanvasExecution arrow evaluation ids", () => {
+  // The ids given to each arrow, in order
+  function recordIds(canvas: FlowCanvasExecution): Record<string, number[]> {
+    const ids: Record<string, number[]> = {};
+    const original = (canvas as any).isArrowTrue.bind(canvas);
+    vi.spyOn(canvas as any, "isArrowTrue").mockImplementation(
+      (arrow: any, id: any) => {
+        (ids[arrow.id] ??= []).push(id);
+        return original(arrow, id);
+      },
+    );
+    return ids;
+  }
+
+  // Without its self-arrow, "loop" runs once and waits for counter >= 3
+  function onlyDone(spec: any) {
+    spec.arrows = spec.arrows.filter((arrow: any) => arrow.id == "loop-done");
+  }
+
+  it("keeps the id while the arrow is false, until it is true", async () => {
+    const canvas = await loadFlow("flow002.json", onlyDone);
+    const ids = recordIds(canvas);
+    await canvas.execute();
+    await canvas.execute();
+    canvas.model.counter = 3;
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("running");
+
+    const done = ids["loop-done"]!;
+    expect(done).toHaveLength(3);
+    expect(new Set(done).size).toBe(1);
+
+    await canvas.reset();
+    await canvas.execute();
+    expect(done).toHaveLength(4);
+    expect(done[3]).not.toBe(done[2]);
+  });
+
+  it("changes the ids of all the arrows of a node activated again", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const ids = recordIds(canvas);
+    while (canvas.getRunState() != "finished") {
+      await canvas.execute();
+    }
+    // The self-arrow activates "loop" again twice. The arrow to "done" was
+    // false both times, and still gets a new id.
+    expect(ids["loop-done"]).toHaveLength(3);
+    expect(new Set(ids["loop-done"]).size).toBe(3);
+    expect(ids["loop-loop"]).toHaveLength(3);
+    expect(new Set(ids["loop-loop"]).size).toBe(3);
+  });
+
+  it("changes the id of an arrow left false by the previous run", async () => {
+    const canvas = await loadFlow("flow002.json", onlyDone);
+    const ids = recordIds(canvas);
+    await canvas.execute();
+    await canvas.reset();
+    canvas.model.counter = 0;
+    await canvas.execute();
+    expect(canvas.getRunState()).toBe("waiting");
+
+    // stop() leaves no active node, so start() begins a new run
+    await canvas.stop();
+    canvas.model.counter = 0;
+    await canvas.start({ millisSleepBetweenExecutions: 0 });
+    await vi.waitFor(() =>
+      expect(ids["loop-done"]!.length).toBeGreaterThanOrEqual(3),
+    );
+    await canvas.stop();
+    expect(new Set(ids["loop-done"]!.slice(0, 3)).size).toBe(3);
+  });
+
+  it("keeps the id through a pause", async () => {
+    const canvas = await loadFlow("flow002.json", onlyDone);
+    const ids = recordIds(canvas);
+    await canvas.start({ millisSleepBetweenExecutions: 0 });
+    await vi.waitFor(() => expect(ids["loop-done"]).toBeDefined());
+    await canvas.pause();
+    const before = ids["loop-done"]!.length;
+    await canvas.start({ millisSleepBetweenExecutions: 0 });
+    await vi.waitFor(() =>
+      expect(ids["loop-done"]!.length).toBeGreaterThan(before),
+    );
+    await canvas.stop();
+    expect(new Set(ids["loop-done"]).size).toBe(1);
+  });
+
+  it("never gives two arrows the same id", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const ids = recordIds(canvas);
+    while (canvas.getRunState() != "finished") {
+      await canvas.execute();
+    }
+    const perArrow = Object.values(ids).map((list) => [...new Set(list)]);
+    const all = perArrow.flat();
+    expect(perArrow.length).toBeGreaterThan(1);
+    expect(all.every((id) => typeof id == "number")).toBe(true);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it("keeps the id when the conditions can't be evaluated", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      const fun = { name: "missing", inputs: [], outputs: [] };
+      spec.arrows = spec.arrows.filter((arrow: any) => arrow.id == "loop-done");
+      spec.arrows[0].conditions = {
+        kind: "LEAF",
+        a: { type: "FUN", constant: null, variable: "", func: fun },
+        type: "==",
+        b: { type: "CONS", constant: true, variable: "" },
+      };
+    });
+    const failed = vi.fn();
+    canvas.subscribeEngine("arrowFailed", failed);
+    const ids = recordIds(canvas);
+    await canvas.execute();
+    await canvas.execute();
+    expect(failed).toHaveBeenCalledTimes(2);
+    expect(failed.mock.calls[0]![0].errorMessage).toContain("missing");
+    expect(ids["loop-done"]).toHaveLength(2);
+    expect(new Set(ids["loop-done"]).size).toBe(1);
+  });
+});
+
 // A node that keeps failing waits longer before each try and, once it dies,
 // its onError arrows take the run elsewhere
 describe("FlowCanvasExecution failures", () => {

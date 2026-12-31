@@ -70,6 +70,10 @@ export class FlowCanvasExecution
   private loop: FlowLoop | null = null;
   // Guards against overlapping execute() calls (e.g. the loop and the app)
   private running = false;
+  // Id of the current evaluations of each arrow, see evaluationId(). Not part
+  // of the saved state. By arrow object, so removed arrows don't pile up.
+  private evaluationIds = new WeakMap<FlowArrow, number>();
+  private lastEvaluationId = 0;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
   // Three topics, with their own listeners, not part of the saved state: the
   // events of the flow (its "emit" functions), the events of the engine, and
@@ -277,12 +281,19 @@ export class FlowCanvasExecution
   private startStatuses(): FlowNodeStatus[] {
     return this.nodes
       .filter((node) => node.isStart)
-      .map((node) => FlowCanvasExecution.activeStatus(node.id));
+      .map((node) => this.activate(node.id));
   }
 
-  // Status of a node that was just activated: it runs on the next step,
-  // from its first function
-  private static activeStatus(nodeId: string): FlowNodeStatus {
+  // Status of a node that is activated now: it runs on the next step, from its
+  // first function. Its outgoing arrows get new evaluation ids, so nothing
+  // kept by id (e.g. when a sleep began) goes on from its last activation.
+  private activate(nodeId: string): FlowNodeStatus {
+    for (const arrowId of this.getNode(nodeId)?.getArrowsOrigin() ?? []) {
+      const arrow = this.getArrow(arrowId);
+      if (arrow) {
+        this.evaluationIds.delete(arrow);
+      }
+    }
     return {
       nodeId,
       executed: false,
@@ -476,7 +487,17 @@ export class FlowCanvasExecution
         }
       }
       const results = await Promise.all(
-        candidates.map((arrow) => this.isArrowTrue(arrow)),
+        candidates.map(async (arrow) => {
+          const isTrue = await this.isArrowTrue(
+            arrow,
+            this.evaluationId(arrow),
+          );
+          if (isTrue) {
+            // Its next evaluation gets a new id
+            this.evaluationIds.delete(arrow);
+          }
+          return isTrue;
+        }),
       );
       const origins = new Set<string>();
       const destinations = new Set<string>();
@@ -512,7 +533,7 @@ export class FlowCanvasExecution
       // whose last try failed partway.
       for (const nodeId of destinations) {
         const index = this.currentNodeIds.findIndex((s) => s.nodeId == nodeId);
-        const status = FlowCanvasExecution.activeStatus(nodeId);
+        const status = this.activate(nodeId);
         if (index >= 0) {
           this.currentNodeIds[index] = status;
         } else {
@@ -551,9 +572,22 @@ export class FlowCanvasExecution
     }
   }
 
+  // Number that identifies the evaluations of an arrow while its node waits:
+  // it is the same each time the arrow is false, and a new one after it was
+  // true or its origin node was activated again. No two arrows of the canvas
+  // share one, and they are never used again.
+  private evaluationId(arrow: FlowArrow): number {
+    let id = this.evaluationIds.get(arrow);
+    if (id === undefined) {
+      id = ++this.lastEvaluationId;
+      this.evaluationIds.set(arrow, id);
+    }
+    return id;
+  }
+
   // Never rejects: an arrow whose conditions can't be evaluated is not true,
   // even if they are negated
-  private async isArrowTrue(arrow: FlowArrow): Promise<boolean> {
+  private async isArrowTrue(arrow: FlowArrow, id: number): Promise<boolean> {
     try {
       return await evaluateCompositeConditionAsync(
         arrow.conditions,
