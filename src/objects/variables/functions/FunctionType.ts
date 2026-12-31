@@ -94,6 +94,8 @@ export abstract class FunctionExecutor {
 
   // Runs the function and writes its outputs in the model. findFunction is
   // only needed when an input is a FUN. For the ids see internalExecute.
+  // onWritten is called right after writing the outputs: when the promise
+  // resolves, other functions may have run since then.
   async execute(
     spec: FunctionType,
     model: any,
@@ -101,6 +103,7 @@ export abstract class FunctionExecutor {
     findFunction?: FunctionLookup,
     executionId: number = 0,
     functionId: string = `${executionId}`,
+    onWritten?: () => void,
   ): Promise<void> {
     const response = await this.run(
       spec,
@@ -120,6 +123,7 @@ export abstract class FunctionExecutor {
       // Missing parents of the path are created
       SimpleObj.recreate(model, source.variable, value);
     });
+    onWritten?.();
   }
 
   // Runs the function as a value: returns its first output, and writes nothing

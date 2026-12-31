@@ -1,10 +1,15 @@
-import { evaluateCompositeConditionAsync } from "../variables/dynamic-variable-tools.js";
-import type {
-  FunctionExecutor,
-  FunctionLookup,
+import {
+  compositeConditionFunctionIds,
+  evaluateCompositeConditionAsync,
+  functionIdsOf,
+} from "../variables/dynamic-variable-tools.js";
+import {
+  hasValue,
+  type FunctionExecutor,
+  type FunctionLookup,
 } from "../variables/functions/FunctionType.js";
 import { SimpleObj } from "../SimpleObj.js";
-import type { FlowArrow } from "./FlowArrow.js";
+import { FlowArrow } from "./FlowArrow.js";
 import { FlowCanvas } from "./FlowCanvas.js";
 import { coreDomain } from "./FlowDomain.js";
 import { FlowEventBus } from "./FlowEventBus.js";
@@ -21,7 +26,9 @@ import type {
   FlowEngineEvents,
   FlowEventListener,
   FlowExecutionError,
+  FlowExecutionIds,
   FlowLoop,
+  FlowModelAndState,
   FlowNodeStatus,
   FlowRunState,
   FlowSerializable,
@@ -32,6 +39,8 @@ import type {
   StateRunEvents,
   StateRunType,
 } from "./types.js";
+
+const RUN_STATES: StateRunType[] = ["STOP", "PLAYING", "PAUSED", "FINISHED"];
 
 export class FlowCanvasExecution
   extends FlowCanvas
@@ -60,7 +69,7 @@ export class FlowCanvasExecution
   errors: FlowExecutionError[] = [];
   // Moved by start(), pause() and stop(), and to FINISHED by the step that
   // finishes the run. It stays in STOP when the flow is only driven with
-  // execute(). Not part of the saved state, and neither is its clock.
+  // execute(). Neither it nor its clock are part of getJson().
   state: StateRunType = "STOP";
   // Clock of getMillisFromStart(): the millis played until the last pause, and
   // when it was last started or resumed (epoch millis), null while it is still
@@ -70,8 +79,8 @@ export class FlowCanvasExecution
   private loop: FlowLoop | null = null;
   // Guards against overlapping execute() calls (e.g. the loop and the app)
   private running = false;
-  // Current id of each node and arrow, see currentId(). Not part of the saved
-  // state. By object, so the removed ones don't pile up.
+  // Current id of each node and arrow, see currentId(). Not part of getJson().
+  // By object, so the removed ones don't pile up.
   private currentIds = new WeakMap<FlowNode | FlowArrow, number>();
   private lastId = 0;
   functionExecutors: { [key: string]: FunctionExecutor } = {};
@@ -175,7 +184,8 @@ export class FlowCanvasExecution
   }
 
   // Copies the run state, so the snapshot doesn't change as execute() runs.
-  // The model must be plain data (no functions or class instances).
+  // The model must be plain data (no functions or class instances). To also
+  // keep the memory of the functions use serializeModelAndState().
   override getJson(): FlowCanvasExecutionSpec {
     const original = super.getJson();
     return {
@@ -217,7 +227,7 @@ export class FlowCanvasExecution
           : this.parseStatuses(spec.currentNodeIds);
       this.time = typeof spec.time == "number" ? spec.time : 0;
       this.model = structuredClone(spec.model ?? {});
-      // The ids are not saved, so the saved contexts belong to no execution
+      // The spec has no ids, so its contexts belong to no execution
       this.cleanContexts();
       this.errors = structuredClone(spec.errors ?? []);
       stopped = this.leavePlaying("STOP");
@@ -230,6 +240,131 @@ export class FlowCanvasExecution
     if (stopped) {
       this.emitRunner("STOP");
     }
+  }
+
+  // The whole run as a JSON string, for loadModelAndState(): see
+  // FlowModelAndState. As in getJson(), the model must be plain data. It can be
+  // called at any time, also by a function or a listener during a step: the
+  // functions that haven't ended then are saved as not run yet.
+  serializeModelAndState(): string {
+    const saved: FlowModelAndState = {
+      model: this.model ?? {},
+      state: this.state,
+      millisFromStart: this.getMillisFromStart(),
+      time: this.time,
+      // The status of a removed node couldn't be loaded
+      currentNodeIds: this.currentNodeIds.filter((status) =>
+        this.getNode(status.nodeId),
+      ),
+      errors: this.errors,
+      executionIds: this.listExecutionIds(),
+      lastExecutionId: this.lastId,
+    };
+    return JSON.stringify(saved);
+  }
+
+  // Replaces the run with one saved by serializeModelAndState(). Its flow is
+  // not saved, so it must be on the canvas already: see loadJson(). The nodes
+  // and arrows get their ids back, so their functions remember: e.g. a sleep
+  // goes on with the time it had left.
+  // It never plays. A run that was playing is loaded as paused, so start()
+  // resumes it and its clock; the other states are loaded as they are.
+  // As loadJson(), it can't be called while execute() runs, and it changes
+  // nothing if it throws: when the JSON is not a saved run, or a node that was
+  // active is not on the canvas.
+  loadModelAndState(serialized: string): void {
+    if (this.running) {
+      throw new Error("Cannot load while execute() is running");
+    }
+    const saved = FlowCanvasExecution.parseModelAndState(serialized);
+    const currentNodeIds = this.parseStatuses(saved.currentNodeIds);
+    const currentIds = this.parseExecutionIds(saved);
+
+    this.model = saved.model;
+    this.time = saved.time;
+    this.errors = saved.errors;
+    this.currentNodeIds = currentNodeIds;
+    this.currentIds = currentIds;
+    // Also past the ids given here, so that none is used again
+    this.lastId = Math.max(this.lastId, saved.lastExecutionId);
+    // The contexts without an id are over: the ones of an arrow that is not on
+    // the canvas any more or, if it was saved during a step, of a node that had
+    // just ended
+    this.cleanContexts();
+
+    const state = saved.state == "PLAYING" ? "PAUSED" : saved.state;
+    const changed = this.leavePlaying(state, saved.millisFromStart);
+    if (changed && state != "FINISHED") {
+      this.emitRunner(state == "PAUSED" ? "PAUSE" : "STOP");
+    }
+  }
+
+  // Throws if it isn't what serializeModelAndState() writes. Its statuses and
+  // ids need the canvas: see parseStatuses() and parseExecutionIds().
+  private static parseModelAndState(serialized: string): FlowModelAndState {
+    const saved = JSON.parse(serialized);
+    const isValid =
+      hasValue(saved?.model) &&
+      RUN_STATES.includes(saved.state) &&
+      [saved.millisFromStart, saved.time, saved.lastExecutionId].every(
+        (value) => typeof value == "number",
+      ) &&
+      Array.isArray(saved.errors) &&
+      Array.isArray(saved.executionIds);
+    if (!isValid) {
+      throw new Error("Not a run saved with serializeModelAndState()");
+    }
+    return saved;
+  }
+
+  private listExecutionIds(): FlowExecutionIds[] {
+    const list: FlowExecutionIds[] = [];
+    for (const item of this.activeItems()) {
+      const executionId = this.currentIds.get(item);
+      if (executionId === undefined) {
+        continue;
+      }
+      if (item instanceof FlowArrow) {
+        const functionIds = compositeConditionFunctionIds(
+          item.conditions,
+          `${executionId}`,
+        );
+        list.push({ arrowId: item.id, executionId, functionIds });
+      } else {
+        // As executeNode() gives them
+        const functionIds = item.executions.flatMap((element, i) =>
+          functionIdsOf(element, `${executionId}.${i}`),
+        );
+        list.push({ nodeId: item.id, executionId, functionIds });
+      }
+    }
+    return list;
+  }
+
+  // The saved id of each node and arrow, without the ones that are not on the
+  // canvas any more. The function ids are not read: each one is the id of its
+  // node or arrow followed by the place of the function.
+  private parseExecutionIds({
+    executionIds,
+    lastExecutionId,
+  }: FlowModelAndState): WeakMap<FlowNode | FlowArrow, number> {
+    const ids = new WeakMap<FlowNode | FlowArrow, number>();
+    for (const { nodeId, arrowId, executionId } of executionIds) {
+      if (
+        !Number.isInteger(executionId) ||
+        executionId < 1 ||
+        executionId > lastExecutionId
+      ) {
+        throw new Error(`Invalid executionId ${executionId}`);
+      }
+      const item =
+        (nodeId !== undefined && this.getNode(nodeId)) ||
+        (arrowId !== undefined && this.getArrow(arrowId));
+      if (item) {
+        ids.set(item, executionId);
+      }
+    }
+    return ids;
   }
 
   // Copies of the saved statuses. Throws if one points to a node that isn't
@@ -310,6 +445,10 @@ export class FlowCanvasExecution
     }
     const arrows = node.getArrowsOrigin().map((id) => this.getArrow(id));
     return [node, ...arrows.filter((arrow) => arrow !== undefined)];
+  }
+
+  private activeItems(): (FlowNode | FlowArrow)[] {
+    return this.currentNodeIds.flatMap((status) => this.itemsOf(status.nodeId));
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors and
@@ -496,23 +635,23 @@ export class FlowCanvasExecution
         }
       }
       const results = await Promise.all(
-        candidates.map(async (arrow) => {
-          const isTrue = await this.isArrowTrue(arrow, this.currentId(arrow));
-          if (isTrue) {
-            // Its next evaluation gets a new id
-            this.currentIds.delete(arrow);
-          }
-          return isTrue;
-        }),
+        candidates.map((arrow) =>
+          this.isArrowTrue(arrow, this.currentId(arrow)),
+        ),
       );
       const origins = new Set<string>();
       const destinations = new Set<string>();
       const taken: FlowEngineEvents["arrowTaken"][] = [];
       candidates.forEach((arrow, i) => {
+        if (!results[i]) {
+          return;
+        }
+        // Its next evaluation gets a new id. It keeps its id until all the
+        // arrows are evaluated, as the run can be saved in the meantime.
+        this.currentIds.delete(arrow);
         // The functions of the conditions take time: skip the arrows removed
         // meanwhile, and all of them if reset() started another run
         if (
-          results[i] &&
           this.currentNodeIds === statuses &&
           this.getArrow(arrow.id) === arrow
         ) {
@@ -700,8 +839,12 @@ export class FlowCanvasExecution
         this.findFunction,
         executionId,
         `${executionId}.${i}`,
+        // Along with its outputs: if another function saved the run between
+        // both, it would have the outputs and still run this one again
+        () => {
+          status.nextExecution = i + 1;
+        },
       );
-      status.nextExecution = i + 1;
     }
   }
 
@@ -733,10 +876,12 @@ export class FlowCanvasExecution
   }
 
   // Plays the flow: starts its clock and a loop that calls execute() until the
-  // run finishes, or pause(), stop() or loadJson() is called. The first step
-  // runs right after this call, and each next one millisSleepBetweenExecutions
-  // after the previous one ended, so steps never overlap.
-  // - paused: resumes the run and its clock where they were
+  // run finishes, pause() or stop() is called, or another run is loaded. The
+  // first step runs right after this call, and each next one
+  // millisSleepBetweenExecutions after the previous one ended, so steps never
+  // overlap.
+  // - paused, also by loadModelAndState(): resumes the run and its clock where
+  //   they were
   // - finished, stopped or without active nodes: starts a new run, see reset()
   // - otherwise, e.g. after loadJson(): continues from the active nodes, with
   //   the clock at 0
@@ -816,12 +961,15 @@ export class FlowCanvasExecution
   }
 
   // Every way out of PLAYING goes through here, so the loop and the clock
-  // never outlive it. STOP also sets the clock back to 0. Returns true if the
-  // state changed.
-  private leavePlaying(state: StateRunType): boolean {
+  // never outlive it. The clock is left at playedMillis, or at 0 on STOP.
+  // Returns true if the state changed.
+  private leavePlaying(
+    state: StateRunType,
+    playedMillis = this.getMillisFromStart(),
+  ): boolean {
     clearTimeout(this.loop?.timer);
     this.loop = null;
-    this.playedMillis = state == "STOP" ? 0 : this.getMillisFromStart();
+    this.playedMillis = state == "STOP" ? 0 : playedMillis;
     this.playingSince = null;
     const changed = this.state != state;
     this.state = state;
@@ -889,9 +1037,7 @@ export class FlowCanvasExecution
       return;
     }
     const current = new Set(
-      this.currentNodeIds
-        .flatMap((status) => this.itemsOf(status.nodeId))
-        .map((item) => this.currentIds.get(item)),
+      this.activeItems().map((item) => this.currentIds.get(item)),
     );
     for (const name of Object.keys(contexts)) {
       const id = /^(?:exec|fun)(\d+)(?:_|$)/.exec(name)?.[1];

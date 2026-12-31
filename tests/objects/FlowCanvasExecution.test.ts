@@ -998,6 +998,30 @@ describe("FlowCanvasExecution arrow evaluation ids", () => {
     expect(new Set(ids["loop-done"]!.slice(0, 3)).size).toBe(3);
   });
 
+  it("changes the id of a true arrow that is not taken, as the run began again", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const ids: number[] = [];
+    vi.spyOn(canvas as any, "isArrowTrue").mockImplementation(
+      async (arrow: any, id: any) => {
+        if (arrow.id == "loop-done") {
+          ids.push(id);
+          return true;
+        }
+        // Evaluated before the other one: the first time it begins a new run
+        if (ids.length == 0) {
+          void canvas.reset();
+        }
+        return false;
+      },
+    );
+    await canvas.execute();
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0)]);
+    await canvas.execute();
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("done", false, 0)]);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).not.toBe(ids[0]);
+  });
+
   it("keeps the id through a pause", async () => {
     const canvas = await loadFlow("flow002.json", onlyDone);
     const ids = recordIds(canvas);
@@ -1124,6 +1148,23 @@ describe("FlowCanvasExecution node execution ids", () => {
 describe("FlowCanvasExecution function contexts", () => {
   type Body = (runner: SimpleStateRunner, executionId: number, functionId: string) => any;
 
+  // A sleep only counts the time that the flow plays. The timers never fire, so
+  // the loop runs no step: the tests run each one, with execute().
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const OPTIONS = { millisSleepBetweenExecutions: 100 };
+
+  // flow002, playing
+  async function playFlow(edit: (spec: any) => void) {
+    const canvas = await loadFlow("flow002.json", edit);
+    await canvas.start(OPTIONS);
+    return canvas;
+  }
+
   // The function "custom" does what each test needs, and returns it as "out"
   class FunCustom extends FunctionExecutor {
     private body: Body;
@@ -1139,7 +1180,7 @@ describe("FlowCanvasExecution function contexts", () => {
       executionId: number,
       functionId: string,
     ): Promise<any> {
-      return { out: this.body(runner, executionId, functionId) };
+      return { out: await this.body(runner, executionId, functionId) };
     }
 
     getFunctionSpec(): FunctionType {
@@ -1179,14 +1220,25 @@ describe("FlowCanvasExecution function contexts", () => {
   }
 
   it("takes an arrow with a sleep once its millis have passed", async () => {
-    const canvas = await loadFlow("flow002.json", waitsFor(sleeping(1000)));
-    expect(await stepAfter(0, canvas)).toBe("waiting");
+    const canvas = await playFlow(waitsFor(sleeping(1000)));
+    expect(await stepAfter(50, canvas)).toBe("waiting");
     expect(await stepAfter(999, canvas)).toBe("waiting");
     expect(await stepAfter(1, canvas)).toBe("running");
   });
 
+  it("doesn't count the time that the flow is paused as time of a sleep", async () => {
+    const canvas = await playFlow(waitsFor(sleeping(1000)));
+    await stepAfter(50, canvas);
+    expect(await stepAfter(400, canvas)).toBe("waiting");
+    await canvas.pause();
+    now += 60_000;
+    await canvas.start(OPTIONS);
+    expect(await stepAfter(599, canvas)).toBe("waiting");
+    expect(await stepAfter(1, canvas)).toBe("running");
+  });
+
   it("sleeps again each time the node is activated", async () => {
-    const canvas = await loadFlow("flow002.json", (spec) => {
+    const canvas = await playFlow((spec) => {
       spec.arrows[0].conditions = all(counterIs("<", 3), sleeping(1000));
     });
     const begin = now;
@@ -1207,7 +1259,7 @@ describe("FlowCanvasExecution function contexts", () => {
 
   it("doesn't sleep again while the other conditions of the arrow are false", async () => {
     const conditions = all(sleeping(1000), counterIs(">=", 3));
-    const canvas = await loadFlow("flow002.json", waitsFor(conditions));
+    const canvas = await playFlow(waitsFor(conditions));
     await stepAfter(0, canvas);
     expect(await stepAfter(1000, canvas)).toBe("waiting");
     canvas.model.counter = 3;
@@ -1217,7 +1269,7 @@ describe("FlowCanvasExecution function contexts", () => {
   it("gives each function of an arrow its own memory", async () => {
     // The second one begins when the first one ends, as it isn't evaluated before
     const conditions = all(sleeping(1000), sleeping(500));
-    const canvas = await loadFlow("flow002.json", waitsFor(conditions));
+    const canvas = await playFlow(waitsFor(conditions));
     await stepAfter(0, canvas);
     expect(await stepAfter(1000, canvas)).toBe("waiting");
     expect(await stepAfter(499, canvas)).toBe("waiting");
@@ -1269,9 +1321,9 @@ describe("FlowCanvasExecution function contexts", () => {
   });
 
   it("removes the memory of an arrow once it is taken", async () => {
-    const canvas = await loadFlow("flow002.json", waitsFor(sleeping(1000)));
-    await stepAfter(0, canvas);
-    expect(Object.values(canvas.model.internal)).toEqual([{ startedAt: now }]);
+    const canvas = await playFlow(waitsFor(sleeping(1000)));
+    await stepAfter(50, canvas);
+    expect(Object.values(canvas.model.internal)).toEqual([{ startedAt: 50 }]);
     await stepAfter(1000, canvas);
     expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
   });
@@ -1314,24 +1366,322 @@ describe("FlowCanvasExecution function contexts", () => {
   });
 
   it("begins without memory in a loaded flow, whose ids begin again", async () => {
-    const canvas = await loadFlow("flow002.json", (spec) => {
+    const canvas = await playFlow((spec) => {
       waitsFor(sleeping(1000))(spec);
       // "loop" already ran, so its arrow gets the first id in both canvases
       spec.currentNodeIds = [{ nodeId: "loop", executed: true, retryCounter: 0 }];
     });
-    await canvas.execute();
-    expect(canvas.model.internal).toEqual({ fun1_a: { startedAt: now } });
+    await stepAfter(50, canvas);
+    expect(canvas.model.internal).toEqual({ fun1_a: { startedAt: 50 } });
 
     const restored = new FlowCanvasExecution();
     await restored.loadJson(canvas.getJson());
     expect(restored.model).toEqual({ counter: 0 });
+    await restored.start(OPTIONS);
     expect(await stepAfter(1000, restored)).toBe("waiting");
-    expect(restored.model.internal).toEqual({ fun1_a: { startedAt: now } });
+    expect(restored.model.internal).toEqual({ fun1_a: { startedAt: 1000 } });
     expect(await stepAfter(1000, restored)).toBe("running");
   });
 
+  // Unlike getJson() and loadJson(), they keep the ids, and so the memory
+  describe("serializeModelAndState() and loadModelAndState()", () => {
+    // A canvas with flow002, where "custom" does what body does
+    async function withCustom(body: Body, edit: (spec: any) => void) {
+      const canvas = await loadFlow("flow002.json", edit);
+      canvas.registerFunctionExecutor(new FunCustom(body));
+      return canvas;
+    }
+
+    it("writes the model, where the run is and its ids", async () => {
+      const canvas = await playFlow((spec) => {
+        spec.arrows[0].conditions = sleeping(5000);
+        spec.arrows[1].conditions = sleeping(1000);
+      });
+      await stepAfter(50, canvas);
+      const model = { counter: 1, lastCounter: 1 };
+      const memory = { startedAt: 50 };
+      expect(JSON.parse(canvas.serializeModelAndState())).toEqual({
+        model: { ...model, internal: { fun2_a: memory, fun3_a: memory } },
+        state: "PLAYING",
+        millisFromStart: 50,
+        time: now,
+        currentNodeIds: [nodeStatus("loop", true, 0)],
+        errors: [],
+        executionIds: [
+          { arrowId: "loop-loop", executionId: 2, functionIds: ["2.a"] },
+          { arrowId: "loop-done", executionId: 3, functionIds: ["3.a"] },
+        ],
+        lastExecutionId: 3,
+      });
+
+      // "done" gets its id when it runs, and the arrows left behind are over
+      await stepAfter(1000, canvas);
+      expect(JSON.parse(canvas.serializeModelAndState())).toEqual({
+        model,
+        state: "PLAYING",
+        millisFromStart: 1050,
+        time: now,
+        currentNodeIds: [nodeStatus("done", false, 0)],
+        errors: [],
+        executionIds: [],
+        lastExecutionId: 3,
+      });
+    });
+
+    it("goes on with a sleep in another canvas, with the time it had left", async () => {
+      const edit = waitsFor(sleeping(1000));
+      const canvas = await playFlow(edit);
+      await stepAfter(50, canvas);
+      now += 600;
+      await canvas.pause();
+      const saved = canvas.serializeModelAndState();
+
+      // The time it is saved doesn't count
+      now += 60_000;
+      const other = await loadFlow("flow002.json", edit);
+      other.loadModelAndState(saved);
+      expect(other.serializeModelAndState()).toBe(saved);
+      await other.start(OPTIONS);
+      expect(await stepAfter(399, other)).toBe("waiting");
+      expect(await stepAfter(1, other)).toBe("running");
+      // The first one is not affected
+      expect(canvas.serializeModelAndState()).toBe(saved);
+    });
+
+    it("goes on with the tries of a node that fails", async () => {
+      const edit = (spec: any) => {
+        nodeSpec(spec, "loop").executions[1] = custom("tries");
+      };
+      const body: Body = (runner, _executionId, functionId) => {
+        const tries = (runner.readFunctionContextPath(functionId, "tries") ?? 0) + 1;
+        runner.writeFunctionContextPath(functionId, "tries", tries);
+        if (tries < 3) {
+          throw new Error(`try ${tries}`);
+        }
+        return tries;
+      };
+      const canvas = await withCustom(body, edit);
+      await canvas.execute();
+      const saved = canvas.serializeModelAndState();
+      expect(JSON.parse(saved)).toMatchObject({
+        currentNodeIds: [nodeStatus("loop", false, 1, 1, now + 1000)],
+        executionIds: [{ nodeId: "loop", executionId: 1, functionIds: ["1.0", "1.1"] }],
+      });
+
+      const other = await withCustom(body, edit);
+      other.loadModelAndState(saved);
+      // It still waits for its retry
+      await other.execute();
+      expect(other.serializeModelAndState()).toBe(saved);
+      await retryStep(other);
+      await retryStep(other);
+      expect(other.model).toEqual({ counter: 1, tries: 3 });
+      expect(other.errors.map((error) => error.errorMessage)).toEqual(["try 1", "try 2"]);
+    });
+
+    it("never gives again an id used before", async () => {
+      const ids: number[] = [];
+      const body: Body = (_runner, executionId) => ids.push(executionId);
+      const edit = (spec: any) => {
+        nodeSpec(spec, "loop").executions.push(custom("calls"));
+      };
+      const canvas = await withCustom(body, edit);
+      await canvas.execute();
+      // The self-arrow has activated "loop" again, and it has no id yet
+      const saved = canvas.serializeModelAndState();
+      expect(JSON.parse(saved)).toMatchObject({ executionIds: [], lastExecutionId: 3 });
+
+      const other = await withCustom(body, edit);
+      other.loadModelAndState(saved);
+      await other.execute();
+      expect(ids).toEqual([1, 4]);
+
+      // Nor the ones used after it was saved, when a canvas goes back to it
+      await canvas.execute();
+      expect(ids).toEqual([1, 4, 4]);
+      canvas.loadModelAndState(saved);
+      await canvas.execute();
+      expect(ids).toEqual([1, 4, 4, 7]);
+    });
+
+    it("lets a function of a node save the run, and calls it again once loaded", async () => {
+      const saves: string[] = [];
+      const body: Body = (runner, executionId) => {
+        const calls = (runner.readExecutionContextPath(executionId, "calls") ?? 0) + 1;
+        runner.writeExecutionContextPath(executionId, "calls", calls);
+        saves.push(runner.serializeModelAndState());
+        return calls;
+      };
+      const edit = (spec: any) => {
+        nodeSpec(spec, "loop").executions[1] = custom("calls");
+      };
+      const canvas = await withCustom(body, edit);
+      await canvas.execute();
+      expect(canvas.model).toEqual({ counter: 1, calls: 1 });
+
+      // It remembers its first call, and the counter is not incremented again
+      const other = await withCustom(body, edit);
+      other.loadModelAndState(saves[0]!);
+      await other.execute();
+      expect(other.model).toEqual({ counter: 1, calls: 2 });
+    });
+
+    it("runs each function once, whatever the moment of the step it is saved at", async () => {
+      // Runs next to "loop", and saves the run each time other functions can run
+      const saves: string[] = [];
+      const body: Body = async (runner) => {
+        for (let i = 0; i < 30; i++) {
+          saves.push(runner.serializeModelAndState());
+          await null;
+        }
+      };
+      const edit = (spec: any) => {
+        const executions = [custom("")];
+        spec.nodes.push({ id: "saver", type: "", isStart: true, isEnd: true, executions });
+      };
+      const canvas = await withCustom(body, edit);
+      await canvas.execute();
+      const after = canvas.serializeModelAndState();
+      expect(JSON.parse(saves[0]!).model).toEqual({ counter: 0 });
+      expect(JSON.parse(saves[saves.length - 1]!).model).toEqual({ counter: 1, lastCounter: 1 });
+
+      for (const saved of saves) {
+        const other = await withCustom(() => null, edit);
+        other.loadModelAndState(saved);
+        await other.execute();
+        expect(other.serializeModelAndState()).toBe(after);
+      }
+    });
+
+    it("doesn't sleep again if it is saved in the step where the sleep ends", async () => {
+      // The other arrow saves the run once the one that sleeps is evaluated
+      const saves: string[] = [];
+      const body: Body = async (runner) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        saves.push(runner.serializeModelAndState());
+        return false;
+      };
+      const edit = (spec: any) => {
+        spec.arrows[0].conditions = {
+          kind: "LEAF",
+          a: { type: "FUN", variable: "", constant: null, func: custom("") },
+          type: "==",
+          b: { type: "CONS", variable: "", constant: true },
+        };
+        spec.arrows[1].conditions = sleeping(1000);
+      };
+      const canvas = await withCustom(body, edit);
+      await canvas.start(OPTIONS);
+      await stepAfter(50, canvas);
+      await stepAfter(1000, canvas);
+      expect(canvas.currentNodeIds).toEqual([nodeStatus("done", false, 0)]);
+
+      const other = await withCustom(body, edit);
+      other.loadModelAndState(saves[1]!);
+      expect(other.currentNodeIds).toEqual([nodeStatus("loop", true, 0)]);
+      await other.start(OPTIONS);
+      await other.execute();
+      expect(other.currentNodeIds).toEqual([nodeStatus("done", false, 0)]);
+    });
+
+    it("forgets the functions that had ended, but not the data of the app", async () => {
+      const saves: string[] = [];
+      const canvas = await withCustom(
+        (runner, executionId) => runner.writeExecutionContextPath(executionId, "a", 1),
+        (spec) => {
+          nodeSpec(spec, "loop").executions[1] = custom("");
+          spec.model.internal = { mine: 1 };
+        },
+      );
+      canvas.subscribeEngine("nodeFinished", () => {
+        saves.push(canvas.serializeModelAndState());
+      });
+      await canvas.execute();
+      expect(JSON.parse(saves[0]!).model.internal).toEqual({ mine: 1, exec1: { a: 1 } });
+      canvas.loadModelAndState(saves[0]!);
+      expect(canvas.model).toEqual({ counter: 1, internal: { mine: 1 } });
+    });
+
+    it("begins without memory an arrow that replaces the saved one", async () => {
+      const edit = waitsFor(sleeping(1000));
+      const canvas = await playFlow(edit);
+      await stepAfter(50, canvas);
+      const saved = canvas.serializeModelAndState();
+
+      const other = await loadFlow("flow002.json", (spec) => {
+        edit(spec);
+        spec.arrows[0].id = "new";
+      });
+      other.loadModelAndState(saved);
+      expect(other.model).toEqual({ counter: 1, lastCounter: 1 });
+      await other.start(OPTIONS);
+      expect(await stepAfter(1000, other)).toBe("waiting");
+      expect(other.model.internal).toEqual({ fun3_a: { startedAt: 1050 } });
+      expect(await stepAfter(1000, other)).toBe("running");
+    });
+
+    it("doesn't save the status of a removed node, so it can be loaded", async () => {
+      const canvas = await loadFlow("flow002.json", withAlone);
+      await canvas.removeNode("alone");
+      const saved = canvas.serializeModelAndState();
+      canvas.loadModelAndState(saved);
+      expect(canvas.currentNodeIds).toEqual([nodeStatus("loop", false, 0)]);
+    });
+
+    it("always has a model", () => {
+      const canvas = new FlowCanvasExecution();
+      canvas.model = undefined;
+      const saved = canvas.serializeModelAndState();
+      expect(JSON.parse(saved).model).toEqual({});
+      canvas.loadModelAndState(saved);
+      expect(canvas.model).toEqual({});
+    });
+
+    const NOT_SAVED = "Not a run saved with serializeModelAndState()";
+    it.each<[string, (saved: any) => any, string]>([
+      ["null", () => null, NOT_SAVED],
+      ["another object", () => ({}), NOT_SAVED],
+      ["no model", (saved) => ({ ...saved, model: undefined }), NOT_SAVED],
+      ["an unknown state", (saved) => ({ ...saved, state: "OTHER" }), NOT_SAVED],
+      ["no clock", (saved) => ({ ...saved, millisFromStart: null }), NOT_SAVED],
+      ["no last id", (saved) => ({ ...saved, lastExecutionId: undefined }), NOT_SAVED],
+      ["no errors", (saved) => ({ ...saved, errors: undefined }), NOT_SAVED],
+      ["no ids", (saved) => ({ ...saved, executionIds: undefined }), NOT_SAVED],
+      ["no statuses", (saved) => ({ ...saved, currentNodeIds: undefined }), "must be a list"],
+      [
+        "an active node that is not on the canvas",
+        (saved) => ({ ...saved, currentNodeIds: [nodeStatus("x", false, 0)] }),
+        "Status for missing node x",
+      ],
+      ...[0, 1.5, "2", 3].map((executionId): [string, (saved: any) => any, string] => [
+        `the id ${JSON.stringify(executionId)}`,
+        (saved) => ({ ...saved, executionIds: [{ arrowId: "loop-done", executionId }] }),
+        `Invalid executionId ${executionId}`,
+      ]),
+    ])("throws and changes nothing with %s", async (_label, edit, message) => {
+      const canvas = await playFlow(waitsFor(sleeping(1000)));
+      await stepAfter(50, canvas);
+      const saved = canvas.serializeModelAndState();
+      // The rest is valid, and different: nothing of it can be loaded
+      const other = {
+        ...JSON.parse(saved),
+        model: { other: true },
+        state: "PAUSED",
+        millisFromStart: 7,
+        time: 7,
+        errors: [{ timestamp: 7, nodeId: "loop", errorMessage: "other" }],
+        currentNodeIds: [nodeStatus("done", false, 0)],
+      };
+      const bad = JSON.stringify(edit(other));
+      expect(() => canvas.loadModelAndState(bad)).toThrow(message);
+      expect(() => canvas.loadModelAndState(saved.slice(1))).toThrow(SyntaxError);
+      expect(canvas.serializeModelAndState()).toBe(saved);
+      expect(await stepAfter(1000, canvas)).toBe("running");
+    });
+  });
+
   it("only removes the contexts from internal", async () => {
-    const canvas = await loadFlow("flow002.json", (spec) => {
+    const canvas = await playFlow((spec) => {
       waitsFor(sleeping(1000))(spec);
       spec.model.internal = { mine: 1, function: 2 };
     });
@@ -1706,6 +2056,91 @@ describe("FlowCanvasExecution start, pause and stop", () => {
     expect(canvas.model.counter).toBe(3);
   });
 
+  it("loads a run saved while playing as paused, and start() resumes its clock", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start(OPTIONS);
+    await pass(150);
+    const saved = canvas.serializeModelAndState();
+    expect(JSON.parse(saved)).toMatchObject({ state: "PLAYING", millisFromStart: 150 });
+    await canvas.stop();
+
+    // The time it was saved doesn't count
+    await pass(10_000);
+    const other = await loadFlow("flow002.json");
+    other.loadModelAndState(saved);
+    await pass(10_000);
+    expect([other.state, other.getMillisFromStart(), other.model.counter]).toEqual(["PAUSED", 150, 2]);
+    await other.start(OPTIONS);
+    await pass(50);
+    expect([other.state, other.getMillisFromStart(), other.model.counter]).toEqual(["PLAYING", 200, 3]);
+    await pass(1000);
+    expect([other.state, other.getMillisFromStart()]).toEqual(["FINISHED", 250]);
+  });
+
+  it.each([
+    {
+      state: "STOP",
+      millis: 0,
+      drive: async (canvas: FlowCanvasExecution) => {
+        await canvas.execute();
+        await canvas.execute();
+      },
+    },
+    {
+      state: "PAUSED",
+      millis: 150,
+      drive: async (canvas: FlowCanvasExecution) => {
+        await canvas.start(OPTIONS);
+        await pass(150);
+        await canvas.pause();
+      },
+    },
+    {
+      state: "FINISHED",
+      millis: 300,
+      drive: async (canvas: FlowCanvasExecution) => {
+        await canvas.start(OPTIONS);
+        await pass(1000);
+      },
+    },
+  ])("loads a run saved in $state as it was", async ({ state, millis, drive }) => {
+    const canvas = await loadFlow("flow002.json");
+    await drive(canvas);
+    const saved = canvas.serializeModelAndState();
+    const other = await loadFlow("flow002.json");
+    await pass(1000);
+    other.loadModelAndState(saved);
+    expect(other.serializeModelAndState()).toBe(saved);
+    expect([other.state, other.getMillisFromStart()]).toEqual([state, millis]);
+  });
+
+  it("stops the loop when a saved run is loaded while it plays", async () => {
+    const canvas = await loadFlow("flow002.json");
+    await canvas.start(OPTIONS);
+    await pass(50);
+    const saved = canvas.serializeModelAndState();
+    await pass(100);
+    expect(canvas.model.counter).toBe(2);
+    canvas.loadModelAndState(saved);
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(1000);
+    expect([canvas.state, canvas.getMillisFromStart(), canvas.model.counter]).toEqual(["PAUSED", 50, 1]);
+  });
+
+  it("can't load a saved run during a step, and keeps playing", async () => {
+    const canvas = await loadFlow("flow002.json");
+    const saved = canvas.serializeModelAndState();
+    canvas.registerFunctionExecutor(new FunSlowIncrement());
+    await canvas.start(OPTIONS);
+    await pass(1);
+    expect(() => canvas.loadModelAndState(saved)).toThrow("Cannot load while execute() is running");
+    await pass(50);
+    expect(() => canvas.loadModelAndState("{}")).toThrow("Not a run saved");
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["PLAYING", 51]);
+    await pass(1000);
+    expect([canvas.state, canvas.model.counter]).toEqual(["FINISHED", 3]);
+  });
+
   it("keeps playing if loadJson() fails", async () => {
     const canvas = await loadFlow("flow002.json");
     await canvas.start(OPTIONS);
@@ -1973,6 +2408,29 @@ describe("FlowCanvasExecution start, pause and stop", () => {
       expect([canvas.state, log.length]).toEqual(["FINISHED", 1]);
       await canvas.reset();
       expect(log.length).toBe(2);
+    });
+
+    it("reports PAUSE or STOP when loadModelAndState() takes the state to it", async () => {
+      const canvas = await loadFlow("flow002.json");
+      const stopped = canvas.serializeModelAndState();
+      await canvas.start(OPTIONS);
+      await pass(50);
+      const playing = canvas.serializeModelAndState();
+      await pass(1000);
+      const finished = canvas.serializeModelAndState();
+
+      const log = recordRunner(canvas);
+      canvas.loadModelAndState(playing);
+      canvas.loadModelAndState(playing);
+      canvas.loadModelAndState(stopped);
+      canvas.loadModelAndState(stopped);
+      // There is no event for FINISHED
+      canvas.loadModelAndState(finished);
+      expect(canvas.state).toBe("FINISHED");
+      expect(log).toEqual([
+        ["PAUSE", "PAUSED", 50],
+        ["STOP", "STOP", 0],
+      ]);
     });
 
     it("reports the steps of a flow driven with execute(), but not the skipped ones", async () => {

@@ -157,7 +157,8 @@ export interface SimpleStateRunner {
   // receives. The function context belongs to one function, and the execution
   // context is shared by all the functions of the node or arrow. Both last
   // while the node fails or the arrow is false, and then they are removed: the
-  // next time begins without memory, and so does a loaded flow.
+  // next time begins without memory. A flow loaded with loadJson() begins
+  // without memory too, and loadModelAndState() keeps it.
   // Values must be plain data, and a path that doesn't exist is undefined.
   readExecutionContextPath(executionId: number, path: string): any;
   writeExecutionContextPath(executionId: number, path: string, val: any): void;
@@ -165,6 +166,16 @@ export interface SimpleStateRunner {
   readFunctionContextPath(functionId: string, path: string): any;
   writeFunctionContextPath(functionId: string, path: string, val: any): void;
   destroyFunctionContextPath(functionId: string): void;
+  // The complete execution state, as the JSON of a FlowModelAndState: it has
+  // the model at the key "model", and also the current executionIds and
+  // functionIds of the arrows and the nodes, so the functions keep their
+  // memory. It doesn't have the flow itself. A function can call it: the ones
+  // that are running at that moment will run again once it is loaded.
+  serializeModelAndState(): string;
+  // Continues the run that serializeModelAndState() returned, here or in
+  // another runner with the same flow. If it was playing it is left PAUSED, and
+  // start() resumes it. A function can't call it: it throws during a step.
+  loadModelAndState(serialized: string): void;
 }
 
 // ---- Execution ----
@@ -208,6 +219,29 @@ export interface FlowCanvasExecutionSpec extends FlowCanvasSpec {
 // (a flow that never ran) loads too
 export type FlowCanvasExecutionLoadSpec = FlowCanvasSpec &
   Partial<Omit<FlowCanvasExecutionSpec, keyof FlowCanvasSpec>>;
+
+// The current ids of an active node or of one of its outgoing arrows, so it has
+// either nodeId or arrowId. See FunctionExecutor.internalExecute.
+export interface FlowExecutionIds {
+  nodeId?: string;
+  arrowId?: string;
+  executionId: number;
+  // The ones of all its functions, also of those that haven't run
+  functionIds: string[];
+}
+
+// What serializeModelAndState() writes as JSON: a run, without its flow
+export interface FlowModelAndState
+  extends Omit<FlowCanvasExecutionSpec, keyof FlowCanvasSpec> {
+  state: StateRunType;
+  // As getMillisFromStart()
+  millisFromStart: number;
+  // A node or arrow gets its id when it first runs or is evaluated: the ones
+  // that still have none are not here
+  executionIds: FlowExecutionIds[];
+  // The last executionId given, so that none is ever used again
+  lastExecutionId: number;
+}
 
 export interface FlowEmitter {
   emit(name: string, data: any): void;

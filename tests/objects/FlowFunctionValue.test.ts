@@ -13,6 +13,7 @@ import {
   FunctionExecutor,
   type FunctionType,
 } from "../../src/objects/variables/functions/FunctionType.js";
+import type { SimpleStateRunner } from "../../src/objects/flow/types.js";
 import type {
   CompositeConditionDataType,
   ConditionType,
@@ -175,6 +176,21 @@ describe("FUN values", () => {
     const either = group(guard, { ...run, operator: "OR" });
     expect(await evaluateCompositeConditionAsync(either, model, lookup(score))).toBe(true);
     expect(score.calls).toBe(1);
+  });
+
+  it("has the run of an empty flow to save when there is no flow", async () => {
+    class FunSave extends FunctionExecutor {
+      async internalExecute(_data: any, runner: SimpleStateRunner): Promise<any> {
+        const saved = runner.serializeModelAndState();
+        runner.loadModelAndState(saved);
+        return { out: saved };
+      }
+      getFunctionSpec(): FunctionType {
+        return { name: "save", inputs: [], outputs: [{ name: "out", source: c(null) }] };
+      }
+    }
+    const saved = await resolveDynamicVariableAsync(f("save"), {}, () => new FunSave());
+    expect(saved).toBe(new FlowCanvasExecution().serializeModelAndState());
   });
 
   it("is shown as the function and its inputs", () => {
@@ -408,6 +424,52 @@ describe("ids of the functions", () => {
     expect([node!.tag, arrow!.tag]).toEqual(["node", "arrow"]);
     expect(node!.executionId).not.toBe(arrow!.executionId);
     expect(node!.functionId).not.toBe(arrow!.functionId);
+  });
+
+  it("are saved with the run, the ones of all the functions of a node", async () => {
+    const executions = [
+      probe("first", probe("nested", c(1))).func!,
+      probe("second", c(2)).func!,
+      // Not registered, so the node fails there and keeps its id
+      f("missing", { value: probe("not run", c(3)) }).func!,
+    ];
+    const { canvas, fun } = await probed(group(), {}, executions);
+    await canvas.execute();
+    const { executionIds } = JSON.parse(canvas.serializeModelAndState());
+    expect(executionIds).toHaveLength(1);
+    const { nodeId, executionId, functionIds } = executionIds[0];
+    expect([nodeId, executionId]).toEqual(["a", fun.calls[0]!.executionId]);
+    const called = fun.take().map((call) => call.functionId);
+    expect([...functionIds].sort()).toEqual(
+      [...called, `${executionId}.2`, `${executionId}.2.0`].sort(),
+    );
+  });
+
+  it("are saved with the run, the ones of all the functions of an arrow", async () => {
+    const { canvas, fun } = await probed(
+      group(
+        leaf(probe("guard", v("guard")), "==", c(true)),
+        leaf(probe("a", c(1)), "==", probe("b", c(1))),
+        leaf(v("guard"), "==", c(true)),
+        group(leaf(c(true), "==", probe("c", probe("nested", c(false))))),
+      ),
+      { guard: true },
+    );
+    const saved = () => JSON.parse(canvas.serializeModelAndState()).executionIds;
+    await canvas.execute();
+    const calls = fun.take();
+    expect(calls).toHaveLength(5);
+    const ids = saved();
+    expect(ids).toEqual([
+      { arrowId: "ab", executionId: calls[0]!.executionId, functionIds: expect.any(Array) },
+    ]);
+    expect([...ids[0].functionIds].sort()).toEqual(calls.map((call) => call.functionId).sort());
+
+    // Whichever of them run
+    canvas.model.guard = false;
+    await canvas.execute();
+    expect(fun.take()).toHaveLength(1);
+    expect(saved()).toEqual(ids);
   });
 
   it("start from 0 without a flow", async () => {

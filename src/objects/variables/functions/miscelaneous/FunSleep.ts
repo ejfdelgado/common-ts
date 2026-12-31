@@ -1,8 +1,10 @@
 import type { SimpleStateRunner } from "../../../flow/types.js";
 import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
-// The millis count from the first call with a functionId. It is for the
-// conditions of an arrow, that are evaluated on each step until they are true.
+// The millis count from the first call with a functionId, and only while the
+// flow plays: not while it is paused or saved, nor if it runs without start().
+// It is for the conditions of an arrow, that are evaluated on each step until
+// they are true.
 export class FunSleep extends FunctionExecutor {
   async internalExecute(
     data: any,
@@ -10,7 +12,7 @@ export class FunSleep extends FunctionExecutor {
     executionId: number,
     functionId: string,
   ): Promise<any> {
-    const now = Date.now();
+    const now = runner.getMillisFromStart();
     let startedAt = runner.readFunctionContextPath(functionId, "startedAt");
     if (startedAt === undefined) {
       startedAt = now;

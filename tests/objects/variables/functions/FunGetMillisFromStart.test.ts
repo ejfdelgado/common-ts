@@ -8,19 +8,7 @@ import type { DynamicVariableRef } from "../../../../src/objects/variables/types
 
 // A runner that has played the given time
 function runnerAt(millis: number): SimpleStateRunner {
-    return {
-        start: async () => {},
-        pause: async () => {},
-        stop: async () => {},
-        getMillisFromStart: () => millis,
-        subscribeRunner: () => () => {},
-        readExecutionContextPath: () => undefined,
-        writeExecutionContextPath: () => {},
-        destroyExecutionContextPath: () => {},
-        readFunctionContextPath: () => undefined,
-        writeFunctionContextPath: () => {},
-        destroyFunctionContextPath: () => {},
-    };
+    return Object.assign(new FlowCanvasExecution(), { getMillisFromStart: () => millis });
 }
 
 const ref: DynamicVariableRef = {

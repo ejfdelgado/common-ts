@@ -4,8 +4,8 @@ import type {
     ConditionDataType,
     DynamicVariableRef,
 } from './types/DynamicVariables.js';
-import type { FunctionLookup } from './functions/FunctionType.js';
-import type { SimpleStateRunner } from '../flow/types.js';
+import type { FunctionLookup, FunctionType } from './functions/FunctionType.js';
+import type { FlowModelAndState, SimpleStateRunner } from '../flow/types.js';
 import { ComparableFamily } from './types/family.js';
 
 // Exrtract to library
@@ -39,6 +39,18 @@ export function resolveDynamicVariable(ref: DynamicVariableRef | null | undefine
     return ref.constant;
 }
 
+// What STOPPED_RUNNER has to save: a stopped flow without active nodes
+const STOPPED_STATE: FlowModelAndState = {
+    model: {},
+    state: 'STOP',
+    millisFromStart: 0,
+    time: 0,
+    currentNodeIds: [],
+    errors: [],
+    executionIds: [],
+    lastExecutionId: 0,
+};
+
 // Runner of the functions evaluated without a flow, e.g. to preview a value in an editor:
 // as a stopped flow, its clock is at 0 and there is nothing to control. The functions
 // have no memory, so each call is the first one.
@@ -54,6 +66,8 @@ const STOPPED_RUNNER: SimpleStateRunner = {
     readFunctionContextPath: () => undefined,
     writeFunctionContextPath: () => {},
     destroyFunctionContextPath: () => {},
+    serializeModelAndState: () => JSON.stringify(STOPPED_STATE),
+    loadModelAndState: () => {},
 };
 
 // Like resolveDynamicVariable, and a FUN is run: its value is its first output. Nothing is
@@ -215,6 +229,34 @@ function* walkGroupList(list: CompositeConditionDataType[], id: string): Conditi
         }
     }
     return run;
+}
+
+// The ids that the functions of a tree get when evaluateCompositeConditionAsync evaluates
+// it: of all of them, also of the ones that an evaluation doesn't need to run. id is the
+// executionId, or the id of an inner item.
+export function compositeConditionFunctionIds(
+    node: CompositeConditionDataType | null | undefined,
+    id: string,
+): string[] {
+    switch (node?.kind) {
+        case 'LEAF':
+            return [...valueFunctionIds(node.a, `${id}.a`), ...valueFunctionIds(node.b, `${id}.b`)];
+        case 'GROUP':
+            return (node.list ?? []).flatMap((item, i) => compositeConditionFunctionIds(item, `${id}.${i}`));
+        default:
+            return [];
+    }
+}
+
+// The id of a function that runs with functionId, followed by the ones that
+// FunctionExecutor gives to the functions in its inputs
+export function functionIdsOf(func: FunctionType, functionId: string): string[] {
+    const inputs = func.inputs ?? [];
+    return [functionId, ...inputs.flatMap((input, i) => valueFunctionIds(input.source, `${functionId}.${i}`))];
+}
+
+function valueFunctionIds(ref: DynamicVariableRef | null | undefined, functionId: string): string[] {
+    return ref?.type === 'FUN' && ref.func ? functionIdsOf(ref.func, functionId) : [];
 }
 
 // Readable value for previews: JSON.stringify, or "undefined" when not found
