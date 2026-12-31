@@ -34,4 +34,5 @@ export * from "./objects/variables/functions/miscelaneous/FunEmit.js";
 export * from "./objects/variables/functions/miscelaneous/FunGetDate.js";
 export * from "./objects/variables/functions/miscelaneous/FunGetMillisFromStart.js";
 export * from "./objects/variables/functions/miscelaneous/FunIncrement.js";
+export * from "./objects/variables/functions/miscelaneous/FunSleep.js";
 export * from "./objects/variables/functions/miscelaneous/FunSum.js";

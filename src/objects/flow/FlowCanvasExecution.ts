@@ -217,6 +217,8 @@ export class FlowCanvasExecution
           : this.parseStatuses(spec.currentNodeIds);
       this.time = typeof spec.time == "number" ? spec.time : 0;
       this.model = structuredClone(spec.model ?? {});
+      // The ids are not saved, so the saved contexts belong to no execution
+      this.cleanContexts();
       this.errors = structuredClone(spec.errors ?? []);
       stopped = this.leavePlaying("STOP");
     } catch (error) {
@@ -288,15 +290,8 @@ export class FlowCanvasExecution
   // first function. The node and its outgoing arrows get new ids, so nothing
   // kept by id (e.g. when a sleep began) goes on from its last activation.
   private activate(nodeId: string): FlowNodeStatus {
-    const node = this.getNode(nodeId);
-    if (node) {
-      this.currentIds.delete(node);
-      for (const arrowId of node.getArrowsOrigin()) {
-        const arrow = this.getArrow(arrowId);
-        if (arrow) {
-          this.currentIds.delete(arrow);
-        }
-      }
+    for (const item of this.itemsOf(nodeId)) {
+      this.currentIds.delete(item);
     }
     return {
       nodeId,
@@ -305,6 +300,16 @@ export class FlowCanvasExecution
       nextExecution: 0,
       retryAt: 0,
     };
+  }
+
+  // What has an id while a node is active: the node and its outgoing arrows
+  private itemsOf(nodeId: string): (FlowNode | FlowArrow)[] {
+    const node = this.getNode(nodeId);
+    if (!node) {
+      return [];
+    }
+    const arrows = node.getArrowsOrigin().map((id) => this.getArrow(id));
+    return [node, ...arrows.filter((arrow) => arrow !== undefined)];
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors and
@@ -542,6 +547,8 @@ export class FlowCanvasExecution
         }
       }
 
+      this.cleanContexts();
+
       // 5. Report the moves and the end of the step, once the statuses are
       // up to date
       for (const arrow of taken) {
@@ -778,6 +785,7 @@ export class FlowCanvasExecution
   // progress: its functions run to their end, but it takes no more arrows.
   async stop(): Promise<void> {
     this.currentNodeIds = [];
+    this.cleanContexts();
     if (this.leavePlaying("STOP")) {
       this.emitRunner("STOP");
     }
@@ -820,6 +828,10 @@ export class FlowCanvasExecution
     return changed;
   }
 
+  // The contexts are the memory of the functions between calls, see
+  // SimpleStateRunner. They are kept in the model, whose key "internal" is
+  // reserved for them: internal.exec7 is the one of the execution 7, and
+  // internal.fun7_0_a the one of its function 7.0.a.
   getExecutionContextPath(executionId: number, path?: string) {
     if (typeof path == "string") {
       return `internal.exec${executionId}.${path}`;
@@ -836,27 +848,69 @@ export class FlowCanvasExecution
     }
   }
 
+  // Values are copied in and out, as the inputs of a function, so it can't
+  // change the model without writing. undefined if the path doesn't exist.
   readExecutionContextPath(executionId: number, path: string): any {
     const completePath = this.getExecutionContextPath(executionId, path);
+    return structuredClone(SimpleObj.getValue(this.model, completePath));
   }
 
   writeExecutionContextPath(executionId: number, path: string, val: any): void {
     const completePath = this.getExecutionContextPath(executionId, path);
+    SimpleObj.recreate(this.model, completePath, structuredClone(val));
   }
 
   destroyExecutionContextPath(executionId: number): void {
     const completePath = this.getExecutionContextPath(executionId);
+    this.destroyContext(completePath);
   }
 
   readFunctionContextPath(functionId: string, path: string): any {
     const completePath = this.getFunctionContextPath(functionId, path);
+    return structuredClone(SimpleObj.getValue(this.model, completePath));
   }
 
   writeFunctionContextPath(functionId: string, path: string, val: any): void {
     const completePath = this.getFunctionContextPath(functionId, path);
+    SimpleObj.recreate(this.model, completePath, structuredClone(val));
   }
 
   destroyFunctionContextPath(functionId: string): void {
     const completePath = this.getFunctionContextPath(functionId);
+    this.destroyContext(completePath);
+  }
+
+  // Removes from the model the contexts of the executions that are over: the
+  // ones whose id is not the current one of an active node or of its arrows.
+  // Nothing reads them again, and each activation would leave its own.
+  private cleanContexts() {
+    const contexts = SimpleObj.getValue(this.model, "internal");
+    if (!contexts) {
+      return;
+    }
+    const current = new Set(
+      this.currentNodeIds
+        .flatMap((status) => this.itemsOf(status.nodeId))
+        .map((item) => this.currentIds.get(item)),
+    );
+    for (const name of Object.keys(contexts)) {
+      const id = /^(?:exec|fun)(\d+)(?:_|$)/.exec(name)?.[1];
+      if (id !== undefined && !current.has(Number(id))) {
+        this.destroyContext(`internal.${name}`);
+      }
+    }
+  }
+
+  // Removes a context from the model, and "internal" too once it is empty
+  private destroyContext(completePath: string) {
+    const [root, name] = completePath.split(".") as [string, string];
+    const contexts = SimpleObj.getValue(this.model, root);
+    if (typeof contexts != "object" || contexts === null) {
+      return;
+    }
+    delete contexts[name];
+    if (Object.keys(contexts).length == 0) {
+      delete this.model[root];
+    }
   }
 }

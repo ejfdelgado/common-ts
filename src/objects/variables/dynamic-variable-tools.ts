@@ -40,13 +40,20 @@ export function resolveDynamicVariable(ref: DynamicVariableRef | null | undefine
 }
 
 // Runner of the functions evaluated without a flow, e.g. to preview a value in an editor:
-// as a stopped flow, its clock is at 0 and there is nothing to control
+// as a stopped flow, its clock is at 0 and there is nothing to control. The functions
+// have no memory, so each call is the first one.
 const STOPPED_RUNNER: SimpleStateRunner = {
     start: async () => {},
     pause: async () => {},
     stop: async () => {},
     getMillisFromStart: () => 0,
     subscribeRunner: () => () => {},
+    readExecutionContextPath: () => undefined,
+    writeExecutionContextPath: () => {},
+    destroyExecutionContextPath: () => {},
+    readFunctionContextPath: () => undefined,
+    writeFunctionContextPath: () => {},
+    destroyFunctionContextPath: () => {},
 };
 
 // Like resolveDynamicVariable, and a FUN is run: its value is its first output. Nothing is

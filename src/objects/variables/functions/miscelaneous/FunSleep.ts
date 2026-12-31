@@ -1,6 +1,8 @@
 import type { SimpleStateRunner } from "../../../flow/types.js";
 import { FunctionExecutor, type FunctionType } from "../FunctionType.js";
 
+// The millis count from the first call with a functionId. It is for the
+// conditions of an arrow, that are evaluated on each step until they are true.
 export class FunSleep extends FunctionExecutor {
   async internalExecute(
     data: any,
@@ -8,8 +10,16 @@ export class FunSleep extends FunctionExecutor {
     executionId: number,
     functionId: string,
   ): Promise<any> {
+    const now = Date.now();
+    let startedAt = runner.readFunctionContextPath(functionId, "startedAt");
+    if (startedAt === undefined) {
+      startedAt = now;
+      runner.writeFunctionContextPath(functionId, "startedAt", startedAt);
+    }
+    // It is not forgotten once completed: the arrow can still be false because
+    // of its other conditions, and the sleep must not begin again
     return {
-      out: false,
+      out: now - startedAt >= data.in,
     };
   }
 
@@ -22,6 +32,7 @@ export class FunSleep extends FunctionExecutor {
           name: "in",
           description: "millis to sleep",
           valueType: "number",
+          required: true,
           source: {
             type: "CONS",
             constant: null,

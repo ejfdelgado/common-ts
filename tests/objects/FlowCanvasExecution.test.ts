@@ -116,6 +116,22 @@ function withTick(spec: any, name: any = "tick") {
   });
 }
 
+// Conditions that are true once the millis pass since their first evaluation
+function sleeping(millis: number) {
+  const input = { name: "in", source: { type: "CONS", variable: "", constant: millis } };
+  return {
+    kind: "LEAF",
+    a: {
+      type: "FUN",
+      variable: "",
+      constant: null,
+      func: { name: "sleep", inputs: [input], outputs: [] },
+    },
+    type: "==",
+    b: { type: "CONS", variable: "", constant: true },
+  };
+}
+
 // Another start node, that runs in the same step as "loop". It has no arrows, so
 // removeNode() removes it right away: a listener called when "loop" starts can
 // remove it before it runs.
@@ -1104,6 +1120,259 @@ describe("FlowCanvasExecution node execution ids", () => {
   });
 });
 
+// What the functions remember between calls. It is in the model, under "internal"
+describe("FlowCanvasExecution function contexts", () => {
+  type Body = (runner: SimpleStateRunner, executionId: number, functionId: string) => any;
+
+  // The function "custom" does what each test needs, and returns it as "out"
+  class FunCustom extends FunctionExecutor {
+    private body: Body;
+
+    constructor(body: Body) {
+      super();
+      this.body = body;
+    }
+
+    async internalExecute(
+      _data: any,
+      runner: SimpleStateRunner,
+      executionId: number,
+      functionId: string,
+    ): Promise<any> {
+      return { out: this.body(runner, executionId, functionId) };
+    }
+
+    getFunctionSpec(): FunctionType {
+      return custom("");
+    }
+  }
+
+  // Runs "custom" and writes what it returns in a variable
+  function custom(variable: string): FunctionType {
+    return {
+      name: "custom",
+      inputs: [],
+      outputs: [{ name: "out", source: { type: "VAR", variable, constant: null } }],
+    };
+  }
+
+  const counterIs = (type: string, value: number) => ({
+    kind: "LEAF",
+    a: { type: "VAR", variable: "counter", constant: null },
+    type,
+    b: { type: "CONS", variable: "", constant: value },
+  });
+  const all = (...list: any[]) => ({ kind: "GROUP", list });
+
+  // Without its self-arrow, "loop" runs once and waits for these conditions
+  const waitsFor = (conditions: any) => (spec: any) => {
+    spec.arrows = spec.arrows.filter((arrow: any) => arrow.id == "loop-done");
+    spec.arrows[0].conditions = conditions;
+  };
+
+  // Runs a step after the given millis, and returns the state it leaves:
+  // "running" once the arrow is taken
+  async function stepAfter(millis: number, canvas: FlowCanvasExecution) {
+    now += millis;
+    await canvas.execute();
+    return canvas.getRunState();
+  }
+
+  it("takes an arrow with a sleep once its millis have passed", async () => {
+    const canvas = await loadFlow("flow002.json", waitsFor(sleeping(1000)));
+    expect(await stepAfter(0, canvas)).toBe("waiting");
+    expect(await stepAfter(999, canvas)).toBe("waiting");
+    expect(await stepAfter(1, canvas)).toBe("running");
+  });
+
+  it("sleeps again each time the node is activated", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.arrows[0].conditions = all(counterIs("<", 3), sleeping(1000));
+    });
+    const begin = now;
+    const starts: any[] = [];
+    canvas.subscribeEngine("nodeStarted", ({ nodeId }) => starts.push([nodeId, now - begin]));
+    for (let i = 0; i < 30; i++) {
+      await canvas.execute();
+      now += 100;
+    }
+    // The node runs in the step that follows the one its arrow is taken in
+    expect(starts).toEqual([
+      ["loop", 0],
+      ["loop", 1100],
+      ["loop", 2200],
+      ["done", 2300],
+    ]);
+  });
+
+  it("doesn't sleep again while the other conditions of the arrow are false", async () => {
+    const conditions = all(sleeping(1000), counterIs(">=", 3));
+    const canvas = await loadFlow("flow002.json", waitsFor(conditions));
+    await stepAfter(0, canvas);
+    expect(await stepAfter(1000, canvas)).toBe("waiting");
+    canvas.model.counter = 3;
+    expect(await stepAfter(1, canvas)).toBe("running");
+  });
+
+  it("gives each function of an arrow its own memory", async () => {
+    // The second one begins when the first one ends, as it isn't evaluated before
+    const conditions = all(sleeping(1000), sleeping(500));
+    const canvas = await loadFlow("flow002.json", waitsFor(conditions));
+    await stepAfter(0, canvas);
+    expect(await stepAfter(1000, canvas)).toBe("waiting");
+    expect(await stepAfter(499, canvas)).toBe("waiting");
+    expect(await stepAfter(1, canvas)).toBe("running");
+  });
+
+  it("remembers between the tries of a node, until it succeeds", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      nodeSpec(spec, "loop").executions[1] = custom("tries");
+    });
+    canvas.registerFunctionExecutor(
+      new FunCustom((runner, _executionId, functionId) => {
+        const tries = (runner.readFunctionContextPath(functionId, "tries") ?? 0) + 1;
+        runner.writeFunctionContextPath(functionId, "tries", tries);
+        if (tries < 3) {
+          throw new Error(`try ${tries}`);
+        }
+        return tries;
+      }),
+    );
+    // "loop" runs three times, and each one needs three tries
+    for (let i = 0; i < 10; i++) {
+      await retryStep(canvas);
+    }
+    const failed = ["try 1", "try 2"];
+    expect(canvas.errors.map((error) => error.errorMessage)).toEqual([
+      ...failed,
+      ...failed,
+      ...failed,
+    ]);
+    expect(canvas.getRunState()).toBe("finished");
+    expect(canvas.model).toEqual({ counter: 3, tries: 3, finished: true });
+  });
+
+  it("shares the execution context between the functions of a node", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      nodeSpec(spec, "loop").executions = [custom("first"), custom("second")];
+    });
+    // Each one returns the id that the previous one left
+    canvas.registerFunctionExecutor(
+      new FunCustom((runner, executionId, functionId) => {
+        const previous = runner.readExecutionContextPath(executionId, "last");
+        runner.writeExecutionContextPath(executionId, "last", functionId);
+        return previous ?? "none";
+      }),
+    );
+    await canvas.execute();
+    expect(canvas.model).toEqual({ counter: 0, first: "none", second: "1.0" });
+  });
+
+  it("removes the memory of an arrow once it is taken", async () => {
+    const canvas = await loadFlow("flow002.json", waitsFor(sleeping(1000)));
+    await stepAfter(0, canvas);
+    expect(Object.values(canvas.model.internal)).toEqual([{ startedAt: now }]);
+    await stepAfter(1000, canvas);
+    expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
+  });
+
+  it("removes the memory of an arrow when another one is taken", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      spec.arrows[1].conditions = sleeping(1000);
+    });
+    const written = vi.spyOn(canvas, "writeFunctionContextPath");
+    await canvas.execute();
+    expect(written).toHaveBeenCalledTimes(1);
+    expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
+  });
+
+  it("removes the memory on stop()", async () => {
+    const canvas = await loadFlow("flow002.json", waitsFor(sleeping(1000)));
+    await canvas.execute();
+    expect(canvas.model).toHaveProperty("internal");
+    await canvas.stop();
+    expect(canvas.model).toEqual({ counter: 1, lastCounter: 1 });
+  });
+
+  it("has removed the memory of the end node when flowFinished is emitted", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      nodeSpec(spec, "done").executions = [custom("finished")];
+    });
+    canvas.registerFunctionExecutor(
+      new FunCustom((runner, executionId, functionId) => {
+        runner.writeExecutionContextPath(executionId, "a", 1);
+        runner.writeFunctionContextPath(functionId, "a", 1);
+        return Object.keys(canvas.model.internal).length;
+      }),
+    );
+    const models: any[] = [];
+    canvas.subscribeEngine("flowFinished", () => {
+      models.push(structuredClone(canvas.model));
+    });
+    await runFlow002(canvas);
+    expect(models).toEqual([{ counter: 3, lastCounter: 3, finished: 2 }]);
+  });
+
+  it("begins without memory in a loaded flow, whose ids begin again", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      waitsFor(sleeping(1000))(spec);
+      // "loop" already ran, so its arrow gets the first id in both canvases
+      spec.currentNodeIds = [{ nodeId: "loop", executed: true, retryCounter: 0 }];
+    });
+    await canvas.execute();
+    expect(canvas.model.internal).toEqual({ fun1_a: { startedAt: now } });
+
+    const restored = new FlowCanvasExecution();
+    await restored.loadJson(canvas.getJson());
+    expect(restored.model).toEqual({ counter: 0 });
+    expect(await stepAfter(1000, restored)).toBe("waiting");
+    expect(restored.model.internal).toEqual({ fun1_a: { startedAt: now } });
+    expect(await stepAfter(1000, restored)).toBe("running");
+  });
+
+  it("only removes the contexts from internal", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      waitsFor(sleeping(1000))(spec);
+      spec.model.internal = { mine: 1, function: 2 };
+    });
+    await stepAfter(0, canvas);
+    expect(Object.keys(canvas.model.internal)).toHaveLength(3);
+    await stepAfter(1000, canvas);
+    expect(canvas.model.internal).toEqual({ mine: 1, function: 2 });
+  });
+
+  it.each([
+    ["Execution", 7, "exec7", 8, "exec8"],
+    ["Function", "7.0.a", "fun7_0_a", "7.0.b", "fun7_0_b"],
+  ])("reads, writes and destroys a context: %s", (kind, id, key, otherId, otherKey) => {
+    const canvas: any = new FlowCanvasExecution();
+    canvas.model = { counter: 1 };
+    const read = (path: string) => canvas[`read${kind}ContextPath`](id, path);
+
+    // Neither reading nor destroying creates it
+    expect(read("a.b")).toBeUndefined();
+    canvas[`destroy${kind}ContextPath`](id);
+    expect(canvas.model).toEqual({ counter: 1 });
+
+    // The values are copies
+    const value = { n: 1 };
+    canvas[`write${kind}ContextPath`](id, "a.b", value);
+    value.n = 2;
+    read("a.b").n = 3;
+    expect(read("a")).toEqual({ b: { n: 1 } });
+
+    canvas[`write${kind}ContextPath`](otherId, "c", 5);
+    expect(canvas.model).toEqual({
+      counter: 1,
+      internal: { [key]: { a: { b: { n: 1 } } }, [otherKey]: { c: 5 } },
+    });
+    canvas[`destroy${kind}ContextPath`](id);
+    expect(canvas.model).toEqual({ counter: 1, internal: { [otherKey]: { c: 5 } } });
+    canvas[`destroy${kind}ContextPath`](otherId);
+    expect(canvas.model).toEqual({ counter: 1 });
+  });
+});
+
 // A node that keeps failing waits longer before each try and, once it dies,
 // its onError arrows take the run elsewhere
 describe("FlowCanvasExecution failures", () => {
@@ -1279,6 +1548,18 @@ describe("FlowCanvasExecution start, pause and stop", () => {
     );
     expect(canvas.state).toBe("STOP");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps running steps while an arrow sleeps, until it moves on", async () => {
+    const canvas = await loadFlow("flow002.json", (spec) => {
+      withoutSelfArrow(spec);
+      spec.arrows[0].conditions = sleeping(1000);
+    });
+    await canvas.start(OPTIONS);
+    await pass(5000);
+    // The arrow is taken at 1000, and "done" runs in the next step
+    expect([canvas.state, canvas.getMillisFromStart()]).toEqual(["FINISHED", 1100]);
+    expect(canvas.model).toEqual({ counter: 1, lastCounter: 1, finished: true });
   });
 
   it("runs no steps while paused, and doesn't count that time", async () => {

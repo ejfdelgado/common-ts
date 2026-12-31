@@ -153,6 +153,12 @@ export interface SimpleStateRunner {
     name: K,
     listener: FlowEventListener<StateRunEventData, K>,
   ): () => void;
+  // Memory of the functions between calls, with the ids that internalExecute
+  // receives. The function context belongs to one function, and the execution
+  // context is shared by all the functions of the node or arrow. Both last
+  // while the node fails or the arrow is false, and then they are removed: the
+  // next time begins without memory, and so does a loaded flow.
+  // Values must be plain data, and a path that doesn't exist is undefined.
   readExecutionContextPath(executionId: number, path: string): any;
   writeExecutionContextPath(executionId: number, path: string, val: any): void;
   destroyExecutionContextPath(executionId: number): void;

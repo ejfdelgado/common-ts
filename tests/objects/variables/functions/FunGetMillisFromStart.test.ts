@@ -14,6 +14,12 @@ function runnerAt(millis: number): SimpleStateRunner {
         stop: async () => {},
         getMillisFromStart: () => millis,
         subscribeRunner: () => () => {},
+        readExecutionContextPath: () => undefined,
+        writeExecutionContextPath: () => {},
+        destroyExecutionContextPath: () => {},
+        readFunctionContextPath: () => undefined,
+        writeFunctionContextPath: () => {},
+        destroyFunctionContextPath: () => {},
     };
 }
 

@@ -233,6 +233,7 @@ describe("FlowCanvasExecution function catalog", () => {
       ["getDate", "core"],
       ["getMillisFromStart", "core"],
       ["increment", null],
+      ["sleep", "core"],
       ["sum", "core"],
       ["emit", "core"],
       ["readTemperature", "thermostat"],
