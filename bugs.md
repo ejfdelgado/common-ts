@@ -1,10 +1,10 @@
 # Bugs
 
-## Un nodo que falló a medias se da por terminado, o no se puede cargar, si se editan sus funciones
+## Un nodo a medias se salta funciones, o no se puede cargar, si se editan sus funciones
 
-- **Estado:** pendiente
-- **Dónde:** `src/objects/flow/FlowCanvasExecution.ts`, métodos `execute()`, `getJson()` y `serializeModelAndState()`
-- **Afecta a:** 1.10.0, y también a rpa-studio (la versión en Go), en `internal/flow/execution.go`
+- **Estado:** corregido en 1.10.2
+- **Dónde:** `src/objects/flow/FlowCanvasExecution.ts`, métodos `executeNode()`, `getJson()` y `serializeModelAndState()`
+- **Afecta a:** 1.10.1 y anteriores. También afectaba a rpa-studio (la versión en Go), donde tiene la misma corrección
 
 ### Qué pasa
 
@@ -23,7 +23,9 @@ Ejemplo: el nodo tiene las funciones `[A, B, C]`. `A` y `B` corren bien y `C` fa
 
 El primer caso es el más grave: no hay ningún error, y el flujo sigue por las flechas `onSuccess` aunque el nodo no haya completado su trabajo.
 
-La carga falla igual con `loadJson(getJson())` y con `loadModelAndState(serializeModelAndState())`.
+La carga falla igual con `loadJson(getJson())` y con `loadModelAndState(serializeModelAndState())`. También falla si el nodo ya agotó sus intentos.
+
+**También pasa si se edita mientras el nodo corre**, aunque nada haya fallado. Si se borra `A` mientras `A` corre, después corre `C`, y `B` se salta.
 
 ### Cómo reproducirlo
 
@@ -69,70 +71,32 @@ El avance del nodo, `status.nextExecution`, es una **posición** en `node.execut
 
 Las funciones también guardan su memoria por posición (`internal.fun7_0` es la de la función 0). Después de editar la lista, una función puede leer la memoria de otra.
 
-### Corrección propuesta
+### Corrección
 
-Recordar qué funciones ya habían corrido cuando el nodo falló. Si las que están antes de `nextExecution` ya no son las mismas, el nodo **empieza de nuevo desde la primera función**, con un id nuevo para no heredar memoria.
+El motor recuerda una copia de las funciones que ya corrieron en cada nodo (`ranFunctions`). Si las que están antes de `nextExecution` ya no son las mismas, el nodo **empieza de nuevo desde la primera**, con otro id para no heredar memoria:
 
-No basta con comprobar que `nextExecution` no se pase del final: eso arregla la carga, pero no los casos de borrar `A` o insertar antes de `A`.
+- `isOutdated()` compara las funciones por su contenido, y `restartIfOutdated()` hace que el nodo empiece de nuevo. Se llama antes de cada intento, y otra vez después de `nodeStarted`, porque un listener puede editar el nodo.
+- `executeNode()` corre una copia de las funciones. Un intento sigue con las que tenía al empezar, aunque se editen mientras corre.
+- `savedStatuses()` guarda desde la primera función los nodos que tienen que empezar de nuevo, y sus ids no se guardan. No cambia el estado, porque se puede guardar mientras el nodo corre.
 
-```ts
-// The functions that a failed node already ran, as JSON
-private ranBefore = new WeakMap<FlowNodeStatus, string>();
-
-private ranFunctions({ nodeId, nextExecution }: FlowNodeStatus): string {
-  const executions = this.getNode(nodeId)?.executions ?? [];
-  return JSON.stringify(executions.slice(0, nextExecution));
-}
-
-// nextExecution is a position: if the functions before it were edited, it
-// points to another one. The node then starts again, without memory.
-private checkProgress() {
-  for (const status of this.currentNodeIds) {
-    const ran = this.ranBefore.get(status);
-    const node = this.getNode(status.nodeId);
-    if (node && ran !== undefined && ran != this.ranFunctions(status)) {
-      status.nextExecution = 0;
-      this.ranBefore.delete(status);
-      this.currentIds.delete(node);
-    }
-  }
-}
-```
-
-Dónde usarlo:
-
-1. `runNode()`, cuando el intento falla: `this.ranBefore.set(status, this.ranFunctions(status))`.
-2. `parseStatuses()`: lo mismo con cada estado cargado.
-3. `execute()`: llamar a `checkProgress()` después de quitar los estados de los nodos eliminados.
-4. `savedStatuses()`: llamar a `checkProgress()` antes de filtrar. Lo usan las dos formas de guardar.
-
-Probado en una copia aparte de 1.10.0: corrige todos los casos de la tabla y pasan las 535 pruebas que había. En Go no está probado.
+No bastaba con comprobar que `nextExecution` no se pasara del final: eso arregla la carga, pero no los casos de borrar `A` o insertar antes de `A`.
 
 **Consecuencias:**
 
 - Al empezar de nuevo, las funciones que ya habían corrido corren otra vez. Se prefiere a saltarse una función sin avisar.
-- También empieza de nuevo si solo se cambia una entrada o una salida de una función que ya corrió, porque se compara todo su contenido.
+- También empieza de nuevo si solo se cambia una entrada o una salida de una función que ya corrió.
 - El nodo conserva `retryCounter`, así que editarlo no le da más intentos.
-- Si el flujo se edita *después* de guardar solo la ejecución, `loadModelAndState()` puede seguir fallando con `Invalid status for node …`. Ahí no hay forma de saber qué había corrido.
+- Lo que se edita mientras el nodo corre no se aplica en ese intento. Si el intento termina bien, se aplica la próxima vez que una flecha active el nodo.
 
-### En rpa-studio
+**Lo que no resuelve:**
 
-Es el mismo cambio, en `internal/flow/execution.go`:
+- La memoria de las funciones se guarda por posición. Si se reemplaza la función que falló, o se inserta otra justo antes, la nueva lee la memoria de la que falló. De las funciones incluidas solo `sleep` usa memoria, así que afecta sobre todo a funciones propias.
+- Si el flujo se edita *después* de guardar solo la ejecución, `loadModelAndState()` puede seguir fallando con `Invalid status for node …`, o saltarse una función. Ahí no hay forma de saber qué había corrido.
+- Si la app escribe ella misma un estado en `currentNodeIds`, el motor confía en su `nextExecution`.
 
-- El JSON de las funciones que ya corrieron puede ser un campo de `activeNode`, que ya guarda los ids del nodo.
-- Se llena en `runNode` y `parseStatuses`, y se comprueba en `step` y `savedStatuses`.
-- El id nuevo se consigue con `delete(status.ids, node.Base())`.
-- `json.Marshal` puede fallar si una constante no es un dato simple; hay que decidir qué hacer en ese caso.
+### Pruebas
 
-Después, volver a correr `internal/flow/testdata/parity.mjs`. Sus flujos no editan funciones, así que `parity.json` no debería cambiar.
-
-### Pruebas que harían falta
-
-En `tests/objects/FlowCanvasExecution.test.ts` y en `internal/flow/execution_test.go`:
-
-- Cada fila de la tabla, en el siguiente paso y después de guardar y cargar con las dos formas.
-- Una función con memoria no lee la de otra después de borrar una anterior.
-- Un nodo que falló y no se editó continúa desde la función que falló (ya hay pruebas).
+En `tests/objects/FlowCanvasExecution.test.ts`, el grupo `FlowCanvasExecution edited functions`. Cubre los casos de la tabla en el siguiente paso y después de guardar y cargar de las dos formas, y las ediciones mientras el nodo corre. Fallan sin la corrección, salvo las de los casos que ya eran correctos.
 
 ## `execute()` falla si un listener elimina un nodo que iba a correr en ese paso
 

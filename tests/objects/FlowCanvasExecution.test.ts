@@ -487,6 +487,192 @@ describe("FlowCanvasExecution flow002 retries", () => {
   });
 });
 
+// The app edits the functions of a node that already ran some of them.
+// nextExecution is a position, so it would point to another function.
+describe("FlowCanvasExecution edited functions", () => {
+  const mark = (tag: string): FunctionType => ({
+    name: "mark",
+    inputs: [{ name: "tag", source: { type: "CONS", variable: "", constant: tag } }],
+    outputs: [],
+  });
+
+  // Keeps the tag of each call. If its memory has the one of another call, as
+  // "tag<-other". It fails while its tag is `failing`.
+  class FunMark extends FunctionExecutor {
+    calls: string[] = [];
+    failing = "";
+    // Called while the function runs
+    during: (tag: string) => void = () => {};
+
+    async internalExecute(
+      { tag }: any,
+      runner: SimpleStateRunner,
+      _executionId: number,
+      functionId: string,
+    ): Promise<any> {
+      const last = runner.readFunctionContextPath(functionId, "tag");
+      runner.writeFunctionContextPath(functionId, "tag", tag);
+      this.calls.push(last === undefined ? tag : `${tag}<-${last}`);
+      this.during(tag);
+      if (tag == this.failing) {
+        throw new Error(`${tag} failed`);
+      }
+      return {};
+    }
+
+    getFunctionSpec(): FunctionType {
+      return mark("");
+    }
+
+    // The calls since the last time
+    take(): string {
+      return this.calls.splice(0).join(" ");
+    }
+  }
+
+  // A node with the functions A, B and C
+  async function loadMarks(failing = "") {
+    const fun = new FunMark();
+    fun.failing = failing;
+    const canvas = new FlowCanvasExecution();
+    canvas.registerFunctionExecutor(fun);
+    const executions = ["A", "B", "C"].map(mark);
+    await canvas.loadJson({
+      id: "marks",
+      nodes: [{ id: "n", type: "", isStart: true, isEnd: true, executions }],
+      arrows: [],
+    });
+    return { canvas, fun, executions: canvas.getNode("n")!.executions };
+  }
+
+  const WAYS: Record<string, (canvas: FlowCanvasExecution) => any> = {
+    "on the next try": () => {},
+    "once loaded with loadJson()": (canvas) =>
+      canvas.loadJson(JSON.parse(JSON.stringify(canvas.getJson()))),
+    "once loaded with loadModelAndState()": (canvas) =>
+      canvas.loadModelAndState(canvas.serializeModelAndState()),
+  };
+
+  describe.each(Object.keys(WAYS))("%s", (way) => {
+    it.each<[string, (list: FunctionType[]) => any, string]>([
+      ["the first one is removed", (list) => list.shift(), "B C"],
+      ["another one is inserted first", (list) => list.unshift(mark("X")), "X A B C"],
+      ["one that ran is changed", (list) => (list[1] = mark("X")), "A X C"],
+      ["an input of one that ran is changed", (list) => (list[0]!.inputs[0]!.source.constant = "X"), "X B C"],
+      ["the last two are removed", (list) => list.splice(1), "A"],
+      ["all are removed", (list) => list.splice(0), ""],
+    ])("starts the node again if %s", async (_label, edit, calls) => {
+      const { canvas, fun, executions } = await loadMarks("C");
+      await canvas.execute();
+      expect(fun.take()).toBe("A B C");
+      fun.failing = "";
+      edit(executions);
+
+      await WAYS[way]!(canvas);
+      await retryStep(canvas);
+      // None has the memory of another one
+      expect(fun.take()).toBe(calls);
+      // It keeps its failed try
+      expect(canvas.currentNodeIds).toEqual([nodeStatus("n", true, 1)]);
+      expect(canvas.getRunState()).toBe("finished");
+      expect(canvas.model).toEqual({});
+    });
+
+    it.each<[string, (list: FunctionType[]) => any, RegExp]>([
+      ["nothing is edited", () => {}, /^C(<-C)?$/],
+      ["the functions are replaced by equal ones", (list) => list.splice(0, 2, mark("A"), mark("B")), /^C(<-C)?$/],
+      ["the one that failed is changed", (list) => (list[2] = mark("X")), /^X/],
+      ["the one that failed is removed", (list) => list.pop(), /^$/],
+      ["another one is added at the end", (list) => list.push(mark("X")), /^C(<-C)? X$/],
+    ])("continues from the function that failed if %s", async (_label, edit, calls) => {
+      const { canvas, fun, executions } = await loadMarks("C");
+      await canvas.execute();
+      fun.take();
+      fun.failing = "";
+      edit(executions);
+
+      await WAYS[way]!(canvas);
+      await retryStep(canvas);
+      expect(fun.take()).toMatch(calls);
+      expect(canvas.currentNodeIds).toEqual([nodeStatus("n", true, 1)]);
+    });
+  });
+
+  it.each(Object.keys(WAYS))("keeps a dead node dead when its functions are removed, %s", async (way) => {
+    const { canvas, fun, executions } = await loadMarks("C");
+    for (let i = 0; i < FlowCanvasExecution.MAX_TRIES; i++) {
+      await retryStep(canvas);
+    }
+    fun.take();
+    executions.splice(0);
+    await WAYS[way]!(canvas);
+    await retryStep(canvas);
+    expect(canvas.isDead(canvas.currentNodeIds[0]!)).toBe(true);
+    expect(canvas.getRunState()).toBe("stuck");
+    expect(fun.take()).toBe("");
+  });
+
+  it("starts the node again if a nodeStarted listener edits it", async () => {
+    const { canvas, fun, executions } = await loadMarks("C");
+    await canvas.execute();
+    fun.take();
+    fun.failing = "";
+    canvas.subscribeEngine("nodeStarted", () => executions.shift());
+    await retryStep(canvas);
+    expect(fun.take()).toBe("B C");
+  });
+
+  it("goes on with the functions it began with if it is edited while it runs", async () => {
+    const { canvas, fun, executions } = await loadMarks();
+    fun.during = (tag) => tag == "A" && executions.shift();
+    await canvas.execute();
+    expect(fun.take()).toBe("A B C");
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("n", true, 0)]);
+  });
+
+  it("starts again after a try that failed while it was edited", async () => {
+    const { canvas, fun, executions } = await loadMarks("C");
+    fun.during = (tag) => tag == "A" && executions.shift();
+    await canvas.execute();
+    expect(fun.take()).toBe("A B C");
+    fun.failing = "";
+    await retryStep(canvas);
+    expect(fun.take()).toBe("B C");
+  });
+
+  it.each(["B", "C"])("can be saved by %s after an edit, without changing the try that runs", async (saver) => {
+    const { canvas, fun, executions } = await loadMarks();
+    let json: any;
+    let run = "";
+    fun.during = (tag) => {
+      if (tag == saver) {
+        executions.shift();
+        json = canvas.getJson();
+        run = canvas.serializeModelAndState();
+      }
+    };
+    await canvas.execute();
+    expect(fun.take()).toBe("A B C");
+    expect(canvas.currentNodeIds).toEqual([nodeStatus("n", true, 0)]);
+
+    fun.during = () => {};
+    expect(JSON.parse(run).executionIds).toEqual([]);
+    canvas.loadModelAndState(run);
+    await canvas.execute();
+    expect(fun.take()).toBe("B C");
+    await canvas.loadJson(json);
+    await canvas.execute();
+    expect(fun.take()).toBe("B C");
+  });
+
+  it("trusts a status written by the app", async () => {
+    const { canvas, fun } = await loadMarks();
+    canvas.currentNodeIds = [nodeStatus("n", false, 0, 2)];
+    await canvas.execute();
+    expect(fun.take()).toBe("C");
+  });
+});
+
 // The "emit" function of a node notifies the listeners subscribed to the
 // canvas
 describe("FlowCanvasExecution flow002 events", () => {

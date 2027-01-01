@@ -7,8 +7,10 @@ import {
   hasValue,
   type FunctionExecutor,
   type FunctionLookup,
+  type FunctionType,
 } from "../variables/functions/FunctionType.js";
 import { SimpleObj } from "../SimpleObj.js";
+import { sortify } from "../Sortify.js";
 import { FlowArrow } from "./FlowArrow.js";
 import { FlowCanvas } from "./FlowCanvas.js";
 import { coreDomain } from "./FlowDomain.js";
@@ -83,6 +85,9 @@ export class FlowCanvasExecution
   // By object, so the removed ones don't pile up.
   private currentIds = new WeakMap<FlowNode | FlowArrow, number>();
   private lastId = 0;
+  // Copies of the functions before the nextExecution of each status, as they
+  // were when they ran. Not part of getJson().
+  private ranFunctions = new WeakMap<FlowNodeStatus, FunctionType[]>();
   functionExecutors: { [key: string]: FunctionExecutor } = {};
   // Three topics, with their own listeners, not part of the saved state: the
   // events of the flow (its "emit" functions), the events of the engine, and
@@ -198,9 +203,14 @@ export class FlowCanvasExecution
   }
 
   // The statuses to save. The one of a removed node, which is there until the
-  // next step, couldn't be loaded.
+  // next step, couldn't be loaded. An outdated one is saved at its first
+  // function, without changing it, as its node can be running.
   private savedStatuses(): FlowNodeStatus[] {
-    return this.currentNodeIds.filter((status) => this.getNode(status.nodeId));
+    return this.currentNodeIds
+      .filter((status) => this.getNode(status.nodeId))
+      .map((status) =>
+        this.isOutdated(status) ? { ...status, nextExecution: 0 } : status,
+      );
   }
 
   // Replaces the canvas and its run state. Node types must already be
@@ -408,14 +418,48 @@ export class FlowCanvasExecution
         throw new Error(`Invalid status for node ${node.id}`);
       }
       seen.add(node.id);
-      return {
+      const status: FlowNodeStatus = {
         nodeId: node.id,
         executed,
         retryCounter: retryCounter!,
         nextExecution,
         retryAt,
       };
+      const ran = node.executions.slice(0, nextExecution);
+      this.ranFunctions.set(status, structuredClone(ran));
+      return status;
     });
+  }
+
+  // true if the functions that the node already ran were edited. nextExecution
+  // is a position, so it would point to another function: the node has to start
+  // again.
+  private isOutdated(status: FlowNodeStatus): boolean {
+    const { nodeId, nextExecution } = status;
+    if (nextExecution == 0) {
+      return false;
+    }
+    const executions = this.getNode(nodeId)?.executions ?? [];
+    if (nextExecution > executions.length) {
+      return true;
+    }
+    // Undefined if the app wrote the status, which is then trusted
+    const ran = this.ranFunctions.get(status);
+    return (
+      ran !== undefined &&
+      sortify(ran) != sortify(executions.slice(0, nextExecution))
+    );
+  }
+
+  // Makes the node start again from its first function if it is outdated, with
+  // another id, so its functions don't get the memory of others. It keeps its
+  // failed tries.
+  private restartIfOutdated(node: FlowNode, status: FlowNodeStatus) {
+    if (this.isOutdated(status)) {
+      status.nextExecution = 0;
+      this.ranFunctions.delete(status);
+      this.currentIds.delete(node);
+    }
   }
 
   private startStatuses(): FlowNodeStatus[] {
@@ -450,8 +494,12 @@ export class FlowCanvasExecution
     return [node, ...arrows.filter((arrow) => arrow !== undefined)];
   }
 
+  // An outdated node is left out, as it will get another id
   private activeItems(): (FlowNode | FlowArrow)[] {
-    return this.currentNodeIds.flatMap((status) => this.itemsOf(status.nodeId));
+    return this.currentNodeIds.flatMap((status) => {
+      const items = this.itemsOf(status.nodeId);
+      return this.isOutdated(status) ? items.slice(1) : items;
+    });
   }
 
   // Starts a new run from the nodes marked isStart, and clears the errors and
@@ -613,7 +661,7 @@ export class FlowCanvasExecution
         pending.map((status) => {
           // Undefined if a listener removed it while the previous ones started
           const node = this.getNode(status.nodeId);
-          return node && this.runNode(node, status, this.currentId(node));
+          return node && this.runNode(node, status);
         }),
       );
 
@@ -762,11 +810,10 @@ export class FlowCanvasExecution
 
   // Never rejects, so Promise.all always waits for every node. The events are
   // emitted outside the try, so a listener can't turn a success into a failure.
-  private async runNode(
-    node: FlowNode,
-    status: FlowNodeStatus,
-    executionId: number,
-  ) {
+  private async runNode(node: FlowNode, status: FlowNodeStatus) {
+    this.restartIfOutdated(node, status);
+    // Before the event, as a listener can save the run
+    this.currentId(node);
     this.engineEvents.emit("nodeStarted", {
       nodeId: node.id,
       retryCounter: status.retryCounter,
@@ -774,13 +821,16 @@ export class FlowCanvasExecution
     });
     let errorMessage: string | null = null;
     try {
-      await this.executeNode(node, status, executionId);
+      // Again, as a listener can edit the node
+      this.restartIfOutdated(node, status);
+      await this.executeNode(node, status, this.currentId(node));
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : String(error);
     }
     if (errorMessage === null) {
       status.executed = true;
       status.nextExecution = 0;
+      this.ranFunctions.delete(status);
       status.retryAt = 0;
       // Its next run gets a new id
       this.currentIds.delete(node);
@@ -828,7 +878,9 @@ export class FlowCanvasExecution
     status: FlowNodeStatus,
     executionId: number,
   ): Promise<void> {
-    const executions = node.executions;
+    // A copy, as the app can edit the node while the functions run: this try
+    // goes on with the ones it began with
+    const executions = structuredClone(node.executions);
     for (let i = status.nextExecution; i < executions.length; i++) {
       const element = executions[i]!;
       const executor = this.getFunctionExecutor(element.name);
@@ -846,6 +898,7 @@ export class FlowCanvasExecution
         // both, it would have the outputs and still run this one again
         () => {
           status.nextExecution = i + 1;
+          this.ranFunctions.set(status, executions.slice(0, i + 1));
         },
       );
     }

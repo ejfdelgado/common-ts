@@ -197,8 +197,8 @@ export interface FlowNodeStatus {
   // Index in the node's executions of the next function to run. After a
   // failed try it points to the function that failed, so the next try
   // continues from there instead of running again the ones that succeeded.
-  // Back to 0 when the node finishes or an arrow activates it. A saved status
-  // without it loads as 0.
+  // Back to 0 when the node finishes, an arrow activates it, or the functions
+  // before it are edited. A saved status without it loads as 0.
   nextExecution: number;
 }
 
